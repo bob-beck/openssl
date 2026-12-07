@@ -2809,6 +2809,8 @@ struct ssl_credential_st {
     int64_t leaf_not_after;
     /* Whether the credential's validity period is checked before use. */
     int check_time_validity;
+    /* Whether the peer must have requested this credential's issuer. */
+    int must_match_issuer;
     CRYPTO_REF_COUNT references;
 };
 /* STACK_OF(SSL_CREDENTIAL) is declared publicly in <openssl/ssl.h.in>. */

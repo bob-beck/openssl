@@ -2964,6 +2964,13 @@ __owur int SSL_CREDENTIAL_up_ref(SSL_CREDENTIAL *cred);
 void SSL_CREDENTIAL_set_check_time_validity(SSL_CREDENTIAL *cred, int check);
 
 /**
+ * @brief Set whether a credential requires the peer to have requested its
+ * issuer.
+ * @see SSL_CREDENTIAL_set_must_match_issuer(3)
+ */
+void SSL_CREDENTIAL_set_must_match_issuer(SSL_CREDENTIAL *cred, int match);
+
+/**
  * @brief Append a credential to the context's credentials, in preference
  * order.
  * @see SSL_CTX_add1_credential(3)
