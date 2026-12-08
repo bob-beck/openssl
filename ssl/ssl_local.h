@@ -38,6 +38,7 @@
 #include "internal/bio.h"
 #include "internal/ktls.h"
 #include "internal/list.h"
+#include "internal/ossl_rbtree.h"
 #include "internal/time.h"
 #include "internal/ssl.h"
 #include "internal/cryptlib.h"
@@ -875,6 +876,8 @@ typedef struct x509_hs_cache_entry_st {
 
 DEFINE_STACK_OF(X509_HS_CACHE_ENT)
 
+typedef struct ssl_credential_list_st SSL_CREDENTIAL_LIST;
+
 struct ssl_ctx_st {
     OSSL_LIB_CTX *libctx;
 
@@ -887,6 +890,16 @@ struct ssl_ctx_st {
     struct x509_store_st /* X509_STORE */ *cert_store;
     LHASH_OF(SSL_SESSION) *sessions;
     STACK_OF(X509_HS_CACHE_ENT) *handshake_certs;
+    /*
+     * SNI values mapped to credential lists, and how many of them are
+     * one-label ("*.") and subtree (".") wildcards.  sni_credentials_lock
+     * covers the tree, the list pointer in each of its entries, and the
+     * counts.
+     */
+    CRYPTO_RWLOCK *sni_credentials_lock;
+    struct ossl_rbt_tree sni_credentials;
+    size_t sni_label_wildcard_count;
+    size_t sni_subtree_wildcard_count;
     EVP_MAC *hmac;
     EVP_MD *sha256;
     EVP_CIPHER *tktenc;
@@ -2810,6 +2823,46 @@ struct ssl_credential_st {
     CRYPTO_REF_COUNT references;
 };
 /* STACK_OF(SSL_CREDENTIAL) is declared publicly in <openssl/ssl.h.in>. */
+
+/**
+ * @struct ssl_credential_list_st
+ * @brief An ordered list of credentials that SNI values can be mapped to.
+ *
+ * A list does not change once created.  Each SNI value mapped to it holds a
+ * reference, and so does each connection using it.
+ */
+struct ssl_credential_list_st {
+    STACK_OF(SSL_CREDENTIAL) *creds; /**< in preference order, each referenced */
+    CRYPTO_REF_COUNT references; /**< references on the list */
+};
+
+/**
+ * @brief Find the credential list an SNI value is mapped to.
+ *
+ * @param ctx the context whose mappings are searched
+ * @param name_type the value's ServerName NameType
+ * @param sni the value, not NUL-terminated
+ * @param sni_len the length of sni in bytes
+ * @param out_list set to the mapped list, with a reference the caller must
+ *        release with ossl_ssl_credential_list_free(), or to NULL if the
+ *        value is not mapped
+ * @returns 1 on success, whether or not the value is mapped, 0 on error
+ */
+int ossl_ssl_ctx_sni_credentials(SSL_CTX *ctx, int name_type,
+    const uint8_t *sni, size_t sni_len, SSL_CREDENTIAL_LIST **out_list);
+
+/**
+ * @brief Release a reference on a credential list.
+ * @param list the list, freed when its last reference is released; NULL is
+ *        ignored
+ */
+void ossl_ssl_credential_list_free(SSL_CREDENTIAL_LIST *list);
+
+/**
+ * @brief Free a context's SNI value mappings and their lock.
+ * @param ctx the context being freed
+ */
+void ossl_ssl_ctx_free_sni_credentials(SSL_CTX *ctx);
 
 /**
  * @brief Create an empty credential of the given form.

@@ -644,3 +644,7 @@ SSL_add1_requested_trust_anchors        ?	4_2_0	EXIST::FUNCTION:
 SSL_CREDENTIAL_set_must_match_issuer    ?	4_2_0	EXIST::FUNCTION:
 SSL_CREDENTIAL_dup_ref                  ?	4_2_0	EXIST::FUNCTION:
 SSL_add1_credential                     ?	4_2_0	EXIST::FUNCTION:
+SSL_CTX_map_sni_to_credentials          ?	4_2_0	EXIST::FUNCTION:
+SSL_CTX_map_sni_to_sni_credentials      ?	4_2_0	EXIST::FUNCTION:
+SSL_CTX_remap_sni_to_credentials        ?	4_2_0	EXIST::FUNCTION:
+SSL_CTX_unmap_sni                       ?	4_2_0	EXIST::FUNCTION:

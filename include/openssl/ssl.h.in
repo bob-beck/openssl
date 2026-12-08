@@ -2985,6 +2985,37 @@ __owur int SSL_CTX_add1_credential(SSL_CTX *ctx, const SSL_CREDENTIAL *cred);
 __owur int SSL_add1_credential(SSL *ssl, const SSL_CREDENTIAL *cred);
 
 /**
+ * @brief Map an SNI value to a new list of credentials.
+ * @see SSL_CTX_map_sni_to_credentials(3)
+ */
+__owur int SSL_CTX_map_sni_to_credentials(SSL_CTX *ctx, int name_type,
+    const uint8_t *sni, size_t sni_len,
+    const STACK_OF(SSL_CREDENTIAL) *creds);
+
+/**
+ * @brief Map an SNI value to the credentials another SNI value is mapped to.
+ * @see SSL_CTX_map_sni_to_sni_credentials(3), SSL_CTX_map_sni_to_credentials(3)
+ */
+__owur int SSL_CTX_map_sni_to_sni_credentials(SSL_CTX *ctx, int name_type,
+    const uint8_t *sni, size_t sni_len, int existing_name_type,
+    const uint8_t *existing_sni, size_t existing_sni_len);
+
+/**
+ * @brief Map an already mapped SNI value to a new list of credentials.
+ * @see SSL_CTX_remap_sni_to_credentials(3), SSL_CTX_map_sni_to_credentials(3)
+ */
+__owur int SSL_CTX_remap_sni_to_credentials(SSL_CTX *ctx, int name_type,
+    const uint8_t *sni, size_t sni_len,
+    const STACK_OF(SSL_CREDENTIAL) *creds);
+
+/**
+ * @brief Remove an SNI value's mapping to credentials.
+ * @see SSL_CTX_unmap_sni(3), SSL_CTX_map_sni_to_credentials(3)
+ */
+__owur int SSL_CTX_unmap_sni(SSL_CTX *ctx, int name_type, const uint8_t *sni,
+    size_t sni_len);
+
+/**
  * @brief Parse PEM certificates carrying certificate property lists into
  * credentials.
  * @see SSL_parse_certificates_with_properties(3)

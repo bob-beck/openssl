@@ -1316,6 +1316,246 @@ err:
     return ret;
 }
 
+/* The SNI functions, called with a host_name and its strlen(). */
+static int map_host(SSL_CTX *ctx, const char *name,
+    const STACK_OF(SSL_CREDENTIAL) *creds)
+{
+    return SSL_CTX_map_sni_to_credentials(ctx, TLSEXT_NAMETYPE_host_name,
+        (const uint8_t *)name, strlen(name), creds);
+}
+
+static int map_host_to_host(SSL_CTX *ctx, const char *name,
+    const char *existing)
+{
+    return SSL_CTX_map_sni_to_sni_credentials(ctx, TLSEXT_NAMETYPE_host_name,
+        (const uint8_t *)name, strlen(name), TLSEXT_NAMETYPE_host_name,
+        (const uint8_t *)existing, strlen(existing));
+}
+
+static int remap_host(SSL_CTX *ctx, const char *name,
+    const STACK_OF(SSL_CREDENTIAL) *creds)
+{
+    return SSL_CTX_remap_sni_to_credentials(ctx, TLSEXT_NAMETYPE_host_name,
+        (const uint8_t *)name, strlen(name), creds);
+}
+
+static int unmap_host(SSL_CTX *ctx, const char *name)
+{
+    return SSL_CTX_unmap_sni(ctx, TLSEXT_NAMETYPE_host_name,
+        (const uint8_t *)name, strlen(name));
+}
+
+/* Look up a host_name, returning its list's credential count or -1. */
+static int mapped_count(SSL_CTX *ctx, const char *name)
+{
+    SSL_CREDENTIAL_LIST *list = NULL;
+    int ret = -1;
+
+    if (!TEST_true(ossl_ssl_ctx_sni_credentials(ctx, TLSEXT_NAMETYPE_host_name,
+            (const uint8_t *)name, strlen(name), &list)))
+        return -2;
+    if (list != NULL)
+        ret = sk_SSL_CREDENTIAL_num(list->creds);
+    ossl_ssl_credential_list_free(list);
+    return ret;
+}
+
+static int test_sni_credentials(void)
+{
+    static const uint8_t with_nul[] = "exa\0mple.com";
+    SSL_CTX *ctx = NULL;
+    SSL_CREDENTIAL *cred1 = NULL, *cred2 = NULL;
+    STACK_OF(SSL_CREDENTIAL) *both = NULL, *one = NULL, *none = NULL;
+    SSL_CREDENTIAL_LIST *held = NULL;
+    char longest[254], too_long[255];
+    int ret = 0;
+
+    /* Labels of 63, 63, 63 and 61 bytes: 253 bytes with the dots. */
+    memset(longest, 'a', sizeof(longest) - 1);
+    longest[63] = longest[127] = longest[191] = '.';
+    longest[sizeof(longest) - 1] = '\0';
+    /* One byte longer. */
+    memset(too_long, 'a', sizeof(too_long) - 1);
+    too_long[63] = too_long[127] = too_long[191] = '.';
+    too_long[sizeof(too_long) - 1] = '\0';
+
+    if (!TEST_ptr(ctx = SSL_CTX_new(TLS_server_method()))
+        || !TEST_ptr(cred1 = make_credential())
+        || !TEST_ptr(cred2 = make_credential())
+        || !TEST_ptr(both = sk_SSL_CREDENTIAL_new_null())
+        || !TEST_ptr(one = sk_SSL_CREDENTIAL_new_null())
+        || !TEST_ptr(none = sk_SSL_CREDENTIAL_new_null())
+        || !TEST_true(sk_SSL_CREDENTIAL_push(both, cred1))
+        || !TEST_true(sk_SSL_CREDENTIAL_push(both, cred2))
+        || !TEST_true(sk_SSL_CREDENTIAL_push(one, cred2)))
+        goto err;
+
+    /* NULL arguments, empty lists and other name types are rejected. */
+    if (!TEST_false(map_host(NULL, "example.com", both))
+        || !TEST_false(SSL_CTX_map_sni_to_credentials(ctx,
+            TLSEXT_NAMETYPE_host_name, NULL, 0, both))
+        || !TEST_false(map_host(ctx, "example.com", NULL))
+        || !TEST_false(map_host(ctx, "example.com", none))
+        || !TEST_false(SSL_CTX_map_sni_to_credentials(ctx, 1,
+            (const uint8_t *)"example.com", 11, both)))
+        goto err;
+
+    /* The list is a copy: changing the caller's stack does not affect it. */
+    if (!TEST_true(map_host(ctx, "Example.COM", both)))
+        goto err;
+    sk_SSL_CREDENTIAL_pop(both);
+    if (!TEST_int_eq(mapped_count(ctx, "example.com"), 2))
+        goto err;
+
+    /* Values match case-insensitively, and unmapped values do not match. */
+    if (!TEST_int_eq(mapped_count(ctx, "EXAMPLE.com"), 2)
+        || !TEST_int_eq(mapped_count(ctx, "example.org"), -1)
+        || !TEST_int_eq(mapped_count(ctx, ""), -1))
+        goto err;
+
+    /* A value can be mapped only once. */
+    if (!TEST_false(map_host(ctx, "example.com", one))
+        || !TEST_int_eq(mapped_count(ctx, "example.com"), 2))
+        goto err;
+
+    /* A value can be mapped to another mapped value's credentials. */
+    if (!TEST_true(map_host_to_host(ctx, "www.example.com", "EXAMPLE.com"))
+        || !TEST_int_eq(mapped_count(ctx, "www.example.com"), 2)
+        || !TEST_false(map_host_to_host(ctx, "www.example.com",
+            "example.com"))
+        || !TEST_false(map_host_to_host(ctx, "mail.example.com",
+            "example.net"))
+        || !TEST_int_eq(mapped_count(ctx, "mail.example.com"), -1))
+        goto err;
+
+    /* Invalid values are rejected. */
+    if (!TEST_false(map_host(ctx, "", one))
+        || !TEST_false(map_host(ctx, "a", one))
+        || !TEST_false(map_host(ctx, ".org", one))
+        || !TEST_false(map_host(ctx, "example.org.", one))
+        || !TEST_false(map_host(ctx, "example..org", one))
+        || !TEST_false(map_host(ctx, "-example.org", one))
+        || !TEST_false(map_host(ctx, "exa mple.org", one))
+        || !TEST_false(SSL_CTX_map_sni_to_credentials(ctx,
+            TLSEXT_NAMETYPE_host_name, with_nul, sizeof(with_nul) - 1, one))
+        || !TEST_false(map_host(ctx, too_long, one))
+        || !TEST_true(map_host(ctx, longest, one))
+        || !TEST_int_eq(mapped_count(ctx, longest), 1))
+        goto err;
+
+    /*
+     * Remapping a value changes only that value, and a reference taken
+     * before keeps the old list.
+     */
+    if (!TEST_true(ossl_ssl_ctx_sni_credentials(ctx, TLSEXT_NAMETYPE_host_name,
+            (const uint8_t *)"example.com", 11, &held))
+        || !TEST_ptr(held)
+        || !TEST_false(remap_host(ctx, "example.net", one))
+        || !TEST_false(remap_host(ctx, "example.com", none))
+        || !TEST_true(remap_host(ctx, "example.com", one))
+        || !TEST_int_eq(mapped_count(ctx, "example.com"), 1)
+        || !TEST_int_eq(mapped_count(ctx, "www.example.com"), 2)
+        || !TEST_int_eq(sk_SSL_CREDENTIAL_num(held->creds), 2)
+        || !TEST_ptr_eq(sk_SSL_CREDENTIAL_value(held->creds, 0), cred1))
+        goto err;
+
+    /* Unmapping removes one value, which can then be mapped again. */
+    if (!TEST_true(unmap_host(ctx, "EXAMPLE.COM"))
+        || !TEST_int_eq(mapped_count(ctx, "example.com"), -1)
+        || !TEST_int_eq(mapped_count(ctx, "www.example.com"), 2)
+        || !TEST_false(unmap_host(ctx, "example.com"))
+        || !TEST_true(map_host(ctx, "example.com", one))
+        || !TEST_int_eq(mapped_count(ctx, "example.com"), 1))
+        goto err;
+
+    /* A wildcard is a whole leftmost label over at least two labels. */
+    if (!TEST_false(map_host(ctx, "*.com", one))
+        || !TEST_false(map_host(ctx, "*example.org", one))
+        || !TEST_false(map_host(ctx, "w*.example.org", one))
+        || !TEST_false(map_host(ctx, "*.*.example.org", one))
+        || !TEST_false(map_host(ctx, "www.*.example.org", one))
+        || !TEST_false(map_host(ctx, "*..example.org", one)))
+        goto err;
+
+    /*
+     * A wildcard matches one label in its place, and an exact mapping wins
+     * over it.  A received name containing '*' is not a wildcard.
+     */
+    if (!TEST_int_eq(mapped_count(ctx, "a.example.org"), -1)
+        || !TEST_true(sk_SSL_CREDENTIAL_push(both, cred2))
+        || !TEST_true(map_host(ctx, "*.Example.ORG", both))
+        || !TEST_true(map_host(ctx, "exact.example.org", one))
+        || !TEST_int_eq(mapped_count(ctx, "a.example.org"), 2)
+        || !TEST_int_eq(mapped_count(ctx, "A.EXAMPLE.ORG"), 2)
+        || !TEST_int_eq(mapped_count(ctx, "exact.example.org"), 1)
+        || !TEST_int_eq(mapped_count(ctx, "example.org"), -1)
+        || !TEST_int_eq(mapped_count(ctx, "a.b.example.org"), -1)
+        || !TEST_int_eq(mapped_count(ctx, "*.example.org"), -1)
+        || !TEST_true(map_host_to_host(ctx, "*.example.net", "*.example.org"))
+        || !TEST_int_eq(mapped_count(ctx, "a.example.net"), 2))
+        goto err;
+
+    /* Unmapping the wildcards stops them matching. */
+    if (!TEST_true(unmap_host(ctx, "*.example.org"))
+        || !TEST_int_eq(mapped_count(ctx, "a.example.org"), -1)
+        || !TEST_int_eq(mapped_count(ctx, "a.example.net"), 2)
+        || !TEST_true(unmap_host(ctx, "*.example.net"))
+        || !TEST_size_t_eq(ctx->sni_label_wildcard_count, 0)
+        || !TEST_int_eq(mapped_count(ctx, "a.example.net"), -1))
+        goto err;
+
+    /*
+     * A subtree is a leading dot over at least two labels, and matches the
+     * name after its dot and every name below it.  An exact mapping wins.
+     */
+    if (!TEST_false(map_host(ctx, ".com", one))
+        || !TEST_false(map_host(ctx, "..example.org", one))
+        || !TEST_false(map_host(ctx, ".*.example.org", one))
+        || !TEST_true(map_host(ctx, ".example.org", both))
+        || !TEST_int_eq(mapped_count(ctx, "example.org"), 2)
+        || !TEST_int_eq(mapped_count(ctx, "a.example.org"), 2)
+        || !TEST_int_eq(mapped_count(ctx, "a.b.example.org"), 2)
+        || !TEST_int_eq(mapped_count(ctx, "exact.example.org"), 1)
+        || !TEST_int_eq(mapped_count(ctx, "example.net"), -1)
+        || !TEST_int_eq(mapped_count(ctx, ".example.org"), -1))
+        goto err;
+
+    /*
+     * For the same name a "*." wildcard wins over a subtree, and a wildcard
+     * over a longer name wins over one over a shorter name.
+     */
+    if (!TEST_true(map_host(ctx, "*.example.org", one))
+        || !TEST_int_eq(mapped_count(ctx, "a.example.org"), 1)
+        || !TEST_int_eq(mapped_count(ctx, "example.org"), 2)
+        || !TEST_int_eq(mapped_count(ctx, "a.b.example.org"), 2)
+        || !TEST_true(map_host(ctx, ".b.example.org", one))
+        || !TEST_int_eq(mapped_count(ctx, "a.b.example.org"), 1)
+        || !TEST_int_eq(mapped_count(ctx, "c.a.b.example.org"), 1)
+        || !TEST_int_eq(mapped_count(ctx, "c.example.org"), 1))
+        goto err;
+
+    /* Unmapping the wildcards stops them matching. */
+    if (!TEST_true(unmap_host(ctx, ".example.org"))
+        || !TEST_true(unmap_host(ctx, ".b.example.org"))
+        || !TEST_true(unmap_host(ctx, "*.example.org"))
+        || !TEST_size_t_eq(ctx->sni_label_wildcard_count, 0)
+        || !TEST_size_t_eq(ctx->sni_subtree_wildcard_count, 0)
+        || !TEST_int_eq(mapped_count(ctx, "example.org"), -1)
+        || !TEST_int_eq(mapped_count(ctx, "a.b.example.org"), -1))
+        goto err;
+
+    ret = 1;
+err:
+    ossl_ssl_credential_list_free(held);
+    sk_SSL_CREDENTIAL_free(both);
+    sk_SSL_CREDENTIAL_free(one);
+    sk_SSL_CREDENTIAL_free(none);
+    SSL_CREDENTIAL_free(cred1);
+    SSL_CREDENTIAL_free(cred2);
+    SSL_CTX_free(ctx);
+    return ret;
+}
+
 int setup_tests(void)
 {
     ADD_TEST(test_credential_object);
@@ -1336,5 +1576,6 @@ int setup_tests(void)
     ADD_TEST(test_matched_trust_anchor);
     ADD_TEST(test_requested_trust_anchors_from_server);
     ADD_ALL_TESTS(test_client_credential_selected, 2);
+    ADD_TEST(test_sni_credentials);
     return 1;
 }
