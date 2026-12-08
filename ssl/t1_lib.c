@@ -4918,15 +4918,16 @@ int ossl_tls_credential_usable(SSL_CONNECTION *s, const SSL_CREDENTIAL *cred)
  */
 static int choose_credential(SSL_CONNECTION *s)
 {
+    STACK_OF(SSL_CREDENTIAL) *creds = ossl_ssl_connection_credentials(s);
     int i;
 
     /* Only negotiate credentials when the peer requested trust anchors. */
-    if (!s->ext.peer_sent_trust_anchors || s->cert->credentials == NULL)
+    if (!s->ext.peer_sent_trust_anchors || creds == NULL)
         return 0;
 
     /* Credentials are consulted in configured order, which is preference. */
-    for (i = 0; i < sk_SSL_CREDENTIAL_num(s->cert->credentials); i++) {
-        SSL_CREDENTIAL *cred = sk_SSL_CREDENTIAL_value(s->cert->credentials, i);
+    for (i = 0; i < sk_SSL_CREDENTIAL_num(creds); i++) {
+        SSL_CREDENTIAL *cred = sk_SSL_CREDENTIAL_value(creds, i);
         const SIGALG_LOOKUP *lu;
 
         if (!ossl_ssl_credential_matches_request(cred,

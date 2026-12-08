@@ -1350,11 +1350,11 @@ int tls_parse_ctos_trust_anchors(SSL_CONNECTION *s, PACKET *pkt,
 static int collect_available_trust_anchors(SSL_CONNECTION *s,
     const SSL_CREDENTIAL **found)
 {
+    STACK_OF(SSL_CREDENTIAL) *creds = ossl_ssl_connection_credentials(s);
     int i, j, n = 0;
 
-    for (i = 0; i < sk_SSL_CREDENTIAL_num(s->cert->credentials); i++) {
-        const SSL_CREDENTIAL *cred
-            = sk_SSL_CREDENTIAL_value(s->cert->credentials, i);
+    for (i = 0; i < sk_SSL_CREDENTIAL_num(creds); i++) {
+        const SSL_CREDENTIAL *cred = sk_SSL_CREDENTIAL_value(creds, i);
 
         if (cred->trust_anchor_id == NULL
             || !ossl_tls_credential_usable(s, cred))
@@ -1386,7 +1386,8 @@ static EXT_RETURN construct_stoc_available_trust_anchors(SSL_CONNECTION *s,
 
     if (!s->ext.peer_sent_trust_anchors)
         return EXT_RETURN_NOT_SENT;
-    if ((configured = sk_SSL_CREDENTIAL_num(s->cert->credentials)) <= 0)
+    configured = sk_SSL_CREDENTIAL_num(ossl_ssl_connection_credentials(s));
+    if (configured <= 0)
         return EXT_RETURN_NOT_SENT;
 
     if ((found = OPENSSL_malloc_array(configured, sizeof(*found))) == NULL) {

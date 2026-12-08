@@ -360,6 +360,11 @@ int SSL_CTX_add1_credential(SSL_CTX *ctx, const SSL_CREDENTIAL *cred)
     return 1;
 }
 
+STACK_OF(SSL_CREDENTIAL) *ossl_ssl_connection_credentials(SSL_CONNECTION *s)
+{
+    return s->cert->credentials;
+}
+
 int SSL_add1_credential(SSL *ssl, const SSL_CREDENTIAL *cred)
 {
     SSL_CONNECTION *sc;

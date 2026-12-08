@@ -2918,6 +2918,14 @@ int ossl_ssl_trust_anchor_pattern_contains(const uint8_t *pattern,
 int ossl_tls_credential_usable(SSL_CONNECTION *s, const SSL_CREDENTIAL *cred);
 
 /**
+ * @brief The credentials a connection selects from, in preference order.
+ * @param s the connection
+ * @returns the connection's credential stack, which the caller does not own,
+ *          or NULL if it has none.
+ */
+STACK_OF(SSL_CREDENTIAL) *ossl_ssl_connection_credentials(SSL_CONNECTION *s);
+
+/**
  * @brief Check whether a credential matches a requested trust anchor list.
  *
  * The credential matches when its trust anchor ID equals a requested ID, or
