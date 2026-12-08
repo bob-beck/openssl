@@ -345,6 +345,31 @@ struct x509_object_st {
     STACK_OF(X509_OBJECT) *same;
 };
 
+/**
+ * @brief The bytes ossl_validate_hostname_part() accepts in a label, in
+ * addition to '-' and '_'.
+ */
+typedef enum {
+    OSSL_CHARSET_NONASCII, /**< any byte */
+    OSSL_CHARSET_ASCII, /**< any ASCII byte */
+    OSSL_CHARSET_ASCII_ALNUM, /**< ASCII letters and digits */
+} ossl_charset_t;
+
+/**
+ * @brief Check that a name is a syntactically valid DNS hostname.
+ *
+ * The name is 2 to 256 bytes of labels separated by '.', each label at most
+ * 63 bytes, none starting or ending with '-', and only the first label may
+ * be empty (a leading '.').  The name may not end with '.' or '-'.
+ *
+ * @param name the hostname, not NUL-terminated
+ * @param len the length of name in bytes
+ * @param charset the characters accepted in a label
+ * @returns 1 if the name is valid, 0 otherwise
+ */
+int ossl_validate_hostname_part(const char *name, size_t len,
+    ossl_charset_t charset);
+
 int ossl_a2i_ipadd(unsigned char *ipout, const char *ipasc);
 int ossl_x509_set1_time(int *modified, ASN1_TIME **ptm, const ASN1_TIME *tm);
 int ossl_x509_print_ex_brief(BIO *bio, const X509 *cert, unsigned long neg_cflags);
