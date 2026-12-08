@@ -20,12 +20,6 @@
 
 #include "x509_local.h"
 
-typedef enum {
-    OSSL_CHARSET_NONASCII,
-    OSSL_CHARSET_ASCII,
-    OSSL_CHARSET_ASCII_ALNUM,
-} ossl_charset_t;
-
 /* X509_VERIFY_PARAM functions */
 
 #define SET_HOST 0
@@ -239,70 +233,6 @@ static int validate_ip_name(const uint8_t *name, size_t len)
     return 0;
 }
 
-static ossl_charset_t ossl_name_charset(int c, ossl_charset_t charset)
-{
-    if (ossl_isalnum(c))
-        return 1;
-    if (ossl_isascii(c))
-        return charset == OSSL_CHARSET_ASCII
-            || charset == OSSL_CHARSET_NONASCII;
-    return charset == OSSL_CHARSET_NONASCII;
-}
-
-static int is_label_ok(int c, ossl_charset_t charset)
-{
-    if (!ossl_name_charset(c, charset) && c != '_')
-        return 0;
-    else
-        return c != '.' && c != '-';
-}
-
-/* Default host name input validation */
-static int validate_hostname_part(const char *name, size_t len,
-    ossl_charset_t charset)
-{
-    size_t i, part_len;
-    char c, prev;
-
-    if (len < 2 || len > 256)
-        return 0;
-
-    part_len = 0;
-    prev = '\0';
-    for (i = 0; i < len; i++) {
-        c = name[i];
-        if (c == '.') {
-            /*
-             * Can not start a label with a .
-             * unless it is the very first character.
-             */
-            if (part_len == 0 && i != 0)
-                return 0;
-            /* Can not end a label with a - */
-            if (prev == '-')
-                return 0;
-            part_len = 0;
-        } else {
-            /* Can not start a label with a - */
-            if (part_len == 0 && c == '-') {
-                return 0;
-            }
-            if (!is_label_ok(c, charset) && c != '-')
-                return 0;
-            part_len++;
-        }
-        if (part_len > 63)
-            return 0;
-
-        prev = c;
-    }
-    /* Can not end with a . or a _ */
-    if (prev == '.' || prev == '-')
-        return 0;
-
-    return 1;
-}
-
 static int validate_local_part(const char *name, size_t len,
     ossl_charset_t *out_charset)
 {
@@ -360,9 +290,9 @@ static int validate_email_name(const char *name, size_t len, int rfc822)
     dns_len = len - local_len - 1;
 
     if (rfc822)
-        return validate_hostname_part(dnsname, dns_len, OSSL_CHARSET_ASCII_ALNUM);
+        return ossl_validate_hostname_part(dnsname, dns_len, OSSL_CHARSET_ASCII_ALNUM);
 
-    return validate_hostname_part(dnsname, dns_len, OSSL_CHARSET_NONASCII);
+    return ossl_validate_hostname_part(dnsname, dns_len, OSSL_CHARSET_NONASCII);
 
 err:
     ERR_raise(ERR_LIB_X509, ERR_R_PASSED_INVALID_ARGUMENT);
@@ -693,7 +623,7 @@ int X509_VERIFY_PARAM_add1_host(X509_VERIFY_PARAM *param,
         if (!param->validate_host(dnsname, len))
             return 0;
     } else {
-        if (!validate_hostname_part(dnsname, len, OSSL_CHARSET_ASCII_ALNUM))
+        if (!ossl_validate_hostname_part(dnsname, len, OSSL_CHARSET_ASCII_ALNUM))
             return 0;
     }
     return add_string_to_buffer_stack(&param->hosts, (const uint8_t *)dnsname, len);
