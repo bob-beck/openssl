@@ -2323,6 +2323,10 @@ DEPEND[html/man3/SSL_CTX_load_verify_locations.html]=man3/SSL_CTX_load_verify_lo
 GENERATE[html/man3/SSL_CTX_load_verify_locations.html]=man3/SSL_CTX_load_verify_locations.pod
 DEPEND[man/man3/SSL_CTX_load_verify_locations.3]=man3/SSL_CTX_load_verify_locations.pod
 GENERATE[man/man3/SSL_CTX_load_verify_locations.3]=man3/SSL_CTX_load_verify_locations.pod
+DEPEND[html/man3/SSL_CTX_map_sni_to_credentials.html]=man3/SSL_CTX_map_sni_to_credentials.pod
+GENERATE[html/man3/SSL_CTX_map_sni_to_credentials.html]=man3/SSL_CTX_map_sni_to_credentials.pod
+DEPEND[man/man3/SSL_CTX_map_sni_to_credentials.3]=man3/SSL_CTX_map_sni_to_credentials.pod
+GENERATE[man/man3/SSL_CTX_map_sni_to_credentials.3]=man3/SSL_CTX_map_sni_to_credentials.pod
 DEPEND[html/man3/SSL_CTX_new.html]=man3/SSL_CTX_new.pod
 GENERATE[html/man3/SSL_CTX_new.html]=man3/SSL_CTX_new.pod
 DEPEND[man/man3/SSL_CTX_new.3]=man3/SSL_CTX_new.pod
@@ -3722,6 +3726,7 @@ html/man3/SSL_CTX_get0_proof_params.html \
 html/man3/SSL_CTX_get_verify_mode.html \
 html/man3/SSL_CTX_has_client_custom_ext.html \
 html/man3/SSL_CTX_load_verify_locations.html \
+html/man3/SSL_CTX_map_sni_to_credentials.html \
 html/man3/SSL_CTX_new.html \
 html/man3/SSL_CTX_sess_number.html \
 html/man3/SSL_CTX_sess_set_cache_size.html \
@@ -4418,6 +4423,7 @@ man/man3/SSL_CTX_get0_proof_params.3 \
 man/man3/SSL_CTX_get_verify_mode.3 \
 man/man3/SSL_CTX_has_client_custom_ext.3 \
 man/man3/SSL_CTX_load_verify_locations.3 \
+man/man3/SSL_CTX_map_sni_to_credentials.3 \
 man/man3/SSL_CTX_new.3 \
 man/man3/SSL_CTX_sess_number.3 \
 man/man3/SSL_CTX_sess_set_cache_size.3 \

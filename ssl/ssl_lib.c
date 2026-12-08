@@ -4821,6 +4821,13 @@ SSL_CTX *SSL_CTX_new_ex(OSSL_LIB_CTX *libctx, const char *propq,
         goto err;
     }
 
+    ossl_rbt_init(&ret->sni_credentials);
+    ret->sni_credentials_lock = CRYPTO_THREAD_lock_new();
+    if (ret->sni_credentials_lock == NULL) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_CRYPTO_LIB);
+        goto err;
+    }
+
 #ifdef TSAN_REQUIRES_LOCKING
     ret->tsan_lock = CRYPTO_THREAD_lock_new();
     if (ret->tsan_lock == NULL) {
@@ -5256,6 +5263,7 @@ void SSL_CTX_free(SSL_CTX *a)
     OPENSSL_free(a->server_cert_type);
 
     sk_X509_HS_CACHE_ENT_pop_free(a->handshake_certs, free_hs_cache_ent);
+    ossl_ssl_ctx_free_sni_credentials(a);
     CRYPTO_THREAD_lock_free(a->lock);
     CRYPTO_FREE_REF(&a->references);
 #ifdef TSAN_REQUIRES_LOCKING
