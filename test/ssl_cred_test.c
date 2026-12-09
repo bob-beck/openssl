@@ -1556,6 +1556,176 @@ err:
     return ret;
 }
 
+/*
+ * Set the server connection's mapped SNI list from the SSL_CTX passed as
+ * arg, as the SNI lookup will.
+ */
+static int set_sni_credentials_cb(SSL *s, ossl_unused int *al, void *arg)
+{
+    SSL_CONNECTION *sc = SSL_CONNECTION_FROM_SSL(s);
+    const char *name = SSL_get_servername(s, TLSEXT_NAMETYPE_host_name);
+
+    if (sc == NULL || name == NULL)
+        return SSL_TLSEXT_ERR_ALERT_FATAL;
+    ossl_ssl_credential_list_free(sc->ext.sni_credentials);
+    sc->ext.sni_credentials = NULL;
+    if (!ossl_ssl_ctx_sni_credentials(arg, TLSEXT_NAMETYPE_host_name,
+            (const uint8_t *)name, strlen(name), &sc->ext.sni_credentials))
+        return SSL_TLSEXT_ERR_ALERT_FATAL;
+    return SSL_TLSEXT_ERR_OK;
+}
+
+/*
+ * Hand-shake a client that sends the SNI value example.com and requests
+ * |requested| (a wire-format list, or NULL for no request), with a server
+ * that has a default certificate and maps example.com to |creds|.  *ok is
+ * whether the handshake succeeded; on success, *used_slots is whether the
+ * server sent its default certificate, and *matched whether it marked the
+ * certificate it sent as chosen for a requested trust anchor.
+ */
+static int mapped_list_handshake(SSL_CREDENTIAL **creds, size_t ncreds,
+    const uint8_t *requested, size_t requested_len, int *ok,
+    int *used_slots, int *matched)
+{
+    static const unsigned int ext_context
+        = SSL_EXT_CLIENT_HELLO | SSL_EXT_TLS1_3_CERTIFICATE;
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    STACK_OF(SSL_CREDENTIAL) *stack = NULL;
+    X509 *x = NULL;
+    EVP_PKEY *key = NULL;
+    size_t i;
+    int ret = 0;
+
+    cert_ext_add_count = 0;
+    if (!TEST_true(make_cert_and_key(&x, &key))
+        || !TEST_ptr(stack = sk_SSL_CREDENTIAL_new_null()))
+        goto err;
+    for (i = 0; i < ncreds; i++)
+        if (!TEST_true(sk_SSL_CREDENTIAL_push(stack, creds[i])))
+            goto err;
+
+    if (!TEST_ptr(sctx = SSL_CTX_new_ex(NULL, NULL, TLS_server_method()))
+        || !TEST_ptr(cctx = SSL_CTX_new_ex(NULL, NULL, TLS_client_method()))
+        || !TEST_true(SSL_CTX_set_min_proto_version(sctx, TLS1_3_VERSION))
+        || !TEST_true(SSL_CTX_set_min_proto_version(cctx, TLS1_3_VERSION))
+        || !TEST_true(SSL_CTX_use_certificate(sctx, x))
+        || !TEST_true(SSL_CTX_use_PrivateKey(sctx, key))
+        || !TEST_true(SSL_CTX_add_custom_ext(sctx, TEST_CERT_EXT_TYPE,
+            ext_context, cert_ext_add_cb, NULL, NULL, cert_ext_parse_cb, NULL))
+        || !TEST_true(SSL_CTX_add_custom_ext(cctx, TEST_CERT_EXT_TYPE,
+            ext_context, cert_ext_add_cb, NULL, NULL, cert_ext_parse_cb,
+            NULL))
+        || !TEST_true(SSL_CTX_map_sni_to_credentials(sctx,
+            TLSEXT_NAMETYPE_host_name, (const uint8_t *)"example.com", 11,
+            stack))
+        || !TEST_true(SSL_CTX_set_tlsext_servername_callback(sctx,
+            set_sni_credentials_cb))
+        || !TEST_true(SSL_CTX_set_tlsext_servername_arg(sctx, sctx)))
+        goto err;
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl, NULL,
+            NULL))
+        || !TEST_true(SSL_set_tlsext_host_name(clientssl, "example.com")))
+        goto err;
+    if (requested != NULL
+        && !TEST_true(SSL_set1_requested_trust_anchors(clientssl, requested,
+            requested_len)))
+        goto err;
+    *ok = create_ssl_connection(serverssl, clientssl, SSL_ERROR_NONE);
+    if (*ok) {
+        *used_slots = cert_ext_add_count != 0;
+        *matched = SSL_peer_matched_trust_anchor(clientssl);
+    } else {
+        ERR_clear_error();
+    }
+    ret = 1;
+err:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    sk_SSL_CREDENTIAL_free(stack);
+    X509_free(x);
+    EVP_PKEY_free(key);
+    return ret;
+}
+
+/*
+ * A mapped SNI list is chosen from alone, in list order: the first credential
+ * that matches the request or does not require a match, and never the
+ * default certificate.
+ */
+static int test_mapped_list_selected(int idx)
+{
+    static const uint8_t request_id[] = { 0x04, 0x81, 0xfd, 0x59, 0x01 };
+    static const uint8_t request_other[] = { 0x04, 0x81, 0xfd, 0x59, 0x03 };
+    SSL_CREDENTIAL *creds[2] = { NULL, NULL }, *tmp;
+    X509 *x = NULL;
+    EVP_PKEY *key = NULL;
+    const uint8_t *requested = NULL;
+    size_t requested_len = 0, ncreds = 2;
+    int ok = 0, used_slots = -1, matched = -1, ret = 0;
+
+#if defined(OPENSSL_NO_EC) || defined(OPENSSL_NO_TLS1_3)
+    return TEST_skip("EC or TLS 1.3 is disabled");
+#endif /* defined(OPENSSL_NO_EC) || defined(OPENSSL_NO_TLS1_3) */
+
+    /*
+     * creds[0] serves trust anchor 32473.1 and requires a match; creds[1]
+     * has no trust anchor and does not.
+     */
+    if (!TEST_true(make_cert_and_key(&x, &key))
+        || !TEST_ptr(creds[0] = make_served_credential(x, key, tai_id,
+                         sizeof(tai_id)))
+        || !TEST_ptr(creds[1] = make_served_credential(x, key, NULL, 0)))
+        goto err;
+    SSL_CREDENTIAL_set_must_match_issuer(creds[0], 1);
+
+    switch (idx) {
+    case 0: /* No request: the fallback. */
+        break;
+    case 1: /* A request it has: the matching credential. */
+        requested = request_id;
+        requested_len = sizeof(request_id);
+        break;
+    case 2: /* A request it does not have: the fallback. */
+        requested = request_other;
+        requested_len = sizeof(request_other);
+        break;
+    case 3: /* A match after the fallback: the fallback, first in order. */
+        tmp = creds[0];
+        creds[0] = creds[1];
+        creds[1] = tmp;
+        requested = request_id;
+        requested_len = sizeof(request_id);
+        break;
+    default: /* No fallback and no request: failure, not the default. */
+        ncreds = 1;
+        break;
+    }
+
+    if (!TEST_true(mapped_list_handshake(creds, ncreds, requested,
+            requested_len, &ok, &used_slots, &matched)))
+        goto err;
+    if (idx == 4) {
+        if (!TEST_false(ok))
+            goto err;
+    } else if (!TEST_true(ok)
+        || !TEST_false(used_slots)
+        || !TEST_int_eq(matched, idx == 1)) {
+        goto err;
+    }
+
+    ret = 1;
+err:
+    SSL_CREDENTIAL_free(creds[0]);
+    SSL_CREDENTIAL_free(creds[1]);
+    X509_free(x);
+    EVP_PKEY_free(key);
+    return ret;
+}
+
 int setup_tests(void)
 {
     ADD_TEST(test_credential_object);
@@ -1577,5 +1747,6 @@ int setup_tests(void)
     ADD_TEST(test_requested_trust_anchors_from_server);
     ADD_ALL_TESTS(test_client_credential_selected, 2);
     ADD_TEST(test_sni_credentials);
+    ADD_ALL_TESTS(test_mapped_list_selected, 5);
     return 1;
 }

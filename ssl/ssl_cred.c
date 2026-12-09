@@ -365,6 +365,8 @@ int SSL_CTX_add1_credential(SSL_CTX *ctx, const SSL_CREDENTIAL *cred)
 
 STACK_OF(SSL_CREDENTIAL) *ossl_ssl_connection_credentials(SSL_CONNECTION *s)
 {
+    if (s->ext.sni_credentials != NULL)
+        return s->ext.sni_credentials->creds;
     return s->cert->credentials;
 }
 

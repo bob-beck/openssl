@@ -1881,6 +1881,13 @@ struct ssl_connection_st {
         int peer_matched_trust_anchor;
 
         /*
+         * The credential list the received SNI value is mapped to, with a
+         * reference, or NULL.  When set, credentials are chosen from this
+         * list alone.
+         */
+        SSL_CREDENTIAL_LIST *sni_credentials;
+
+        /*
          * The RequestedTrustAnchorList this client advertises, as wire-format
          * u8-length-prefixed trust anchor IDs.  When requested_trust_anchors_set
          * is 0 the list has not been configured and the trusted MTC CAs are
@@ -2978,8 +2985,9 @@ int ossl_tls_credential_usable(SSL_CONNECTION *s, const SSL_CREDENTIAL *cred);
 /**
  * @brief The credentials a connection selects from, in preference order.
  * @param s the connection
- * @returns the connection's credential stack, which the caller does not own,
- *          or NULL if it has none.
+ * @returns the credentials of the list the received SNI value is mapped to,
+ *          if there is one, and otherwise the connection's credential stack,
+ *          or NULL if it has none.  The caller does not own the stack.
  */
 STACK_OF(SSL_CREDENTIAL) *ossl_ssl_connection_credentials(SSL_CONNECTION *s);
 
