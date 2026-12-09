@@ -7,6 +7,7 @@
  * https://www.openssl.org/source/license.html
  */
 
+#include <stddef.h>
 #include <string.h>
 
 #include <openssl/bio.h>
@@ -16,6 +17,8 @@
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 
+#include "crypto/ctype.h"
+#include "crypto/x509.h"
 #include "internal/pool.h"
 #include "internal/refcount.h"
 #include "internal/ssl_unwrap.h"
@@ -360,6 +363,13 @@ int SSL_CTX_add1_credential(SSL_CTX *ctx, const SSL_CREDENTIAL *cred)
     return 1;
 }
 
+STACK_OF(SSL_CREDENTIAL) *ossl_ssl_connection_credentials(SSL_CONNECTION *s)
+{
+    if (s->ext.sni_credentials != NULL)
+        return s->ext.sni_credentials->creds;
+    return s->cert->credentials;
+}
+
 int SSL_add1_credential(SSL *ssl, const SSL_CREDENTIAL *cred)
 {
     SSL_CONNECTION *sc;
@@ -381,6 +391,397 @@ int SSL_add1_credential(SSL *ssl, const SSL_CREDENTIAL *cred)
         ERR_raise(ERR_LIB_SSL, ERR_R_CRYPTO_LIB);
         return 0;
     }
+    return 1;
+}
+
+/* The longest dotted name that fits in DNS's 255-octet wire form. */
+#define HOSTNAME_MAX_LEN 253
+
+/* An SNI value mapped to a credential list, in a context's tree of them. */
+typedef struct sni_entry_st {
+    struct ossl_rbt_entry rbe;
+    int name_type;
+    const uint8_t *value; /* normalised, not NUL-terminated */
+    size_t value_len;
+    SSL_CREDENTIAL_LIST *list; /* holds a reference, or NULL */
+} SNI_ENTRY;
+
+static int sni_entry_cmp(const void *a, const void *b)
+{
+    const SNI_ENTRY *x = a, *y = b;
+
+    if (x->name_type != y->name_type)
+        return x->name_type < y->name_type ? -1 : 1;
+    if (x->value_len != y->value_len)
+        return x->value_len < y->value_len ? -1 : 1;
+    return memcmp(x->value, y->value, x->value_len);
+}
+
+static const struct ossl_rbt_type sni_entry_type = {
+    sni_entry_cmp, offsetof(SNI_ENTRY, rbe)
+};
+
+/* The wildcard count an entry adds to, or NULL for an exact entry. */
+static size_t *sni_wildcard_count(SSL_CTX *ctx, const SNI_ENTRY *entry)
+{
+    if (entry->value_len > 0 && entry->value[0] == '*')
+        return &ctx->sni_label_wildcard_count;
+    if (entry->value_len > 0 && entry->value[0] == '.')
+        return &ctx->sni_subtree_wildcard_count;
+    return NULL;
+}
+
+/*
+ * Fill in key for an SNI value, with the normalised value written to buf,
+ * which has room for HOSTNAME_MAX_LEN bytes.  A wildcard value is accepted
+ * only if allow_wildcard is set.  Fails if the value cannot be mapped.
+ */
+static int sni_key(SNI_ENTRY *key, uint8_t *buf, int name_type,
+    const uint8_t *sni, size_t sni_len, int allow_wildcard)
+{
+    const uint8_t *name = sni;
+    size_t name_len = sni_len, i;
+
+    if (name_type != TLSEXT_NAMETYPE_host_name || sni_len > HOSTNAME_MAX_LEN)
+        return 0;
+    /*
+     * A wildcard is "*." for one label (RFC 9525 section 6.3), or "." for the
+     * name and every name below it, in front of at least two labels.
+     */
+    if (allow_wildcard && sni_len > 2 && sni[0] == '*' && sni[1] == '.') {
+        name += 2;
+        name_len -= 2;
+        if (memchr(name, '.', name_len) == NULL)
+            return 0;
+    } else if (allow_wildcard && sni_len > 1 && sni[0] == '.') {
+        name += 1;
+        name_len -= 1;
+        if (memchr(name, '.', name_len) == NULL)
+            return 0;
+    }
+    if ((name_len > 0 && name[0] == '.')
+        || !ossl_validate_hostname_part((const char *)name, name_len,
+            OSSL_CHARSET_ASCII_ALNUM))
+        return 0;
+    /* Host names compare case-insensitively in ASCII (RFC 6066 section 3). */
+    for (i = 0; i < sni_len; i++)
+        buf[i] = (uint8_t)ossl_tolower(sni[i]);
+    key->name_type = name_type;
+    key->value = buf;
+    key->value_len = sni_len;
+    return 1;
+}
+
+/* A new entry with key's value stored after it, and no list. */
+static SNI_ENTRY *sni_entry_new(const SNI_ENTRY *key)
+{
+    SNI_ENTRY *entry;
+    uint8_t *value;
+
+    if ((entry = OPENSSL_zalloc(sizeof(*entry) + key->value_len)) == NULL)
+        return NULL;
+    value = (uint8_t *)(entry + 1);
+    memcpy(value, key->value, key->value_len);
+    entry->name_type = key->name_type;
+    entry->value = value;
+    entry->value_len = key->value_len;
+    return entry;
+}
+
+static void sni_entry_free(SNI_ENTRY *entry)
+{
+    if (entry == NULL)
+        return;
+    ossl_ssl_credential_list_free(entry->list);
+    OPENSSL_free(entry);
+}
+
+static SSL_CREDENTIAL_LIST *credential_list_new(
+    const STACK_OF(SSL_CREDENTIAL) *creds)
+{
+    SSL_CREDENTIAL_LIST *list;
+    int i, num = sk_SSL_CREDENTIAL_num(creds);
+
+    if ((list = OPENSSL_zalloc(sizeof(*list))) == NULL)
+        return NULL;
+    if (!CRYPTO_NEW_REF(&list->references, 1)) {
+        OPENSSL_free(list);
+        return NULL;
+    }
+    if ((list->creds = sk_SSL_CREDENTIAL_new_reserve(NULL, num)) == NULL)
+        goto err;
+    for (i = 0; i < num; i++) {
+        SSL_CREDENTIAL *ref
+            = SSL_CREDENTIAL_dup_ref(sk_SSL_CREDENTIAL_value(creds, i));
+
+        if (ref == NULL)
+            goto err;
+        /* Space was reserved, so the push cannot fail. */
+        sk_SSL_CREDENTIAL_push(list->creds, ref);
+    }
+    return list;
+err:
+    ossl_ssl_credential_list_free(list);
+    return NULL;
+}
+
+void ossl_ssl_credential_list_free(SSL_CREDENTIAL_LIST *list)
+{
+    int i;
+
+    if (list == NULL)
+        return;
+    CRYPTO_DOWN_REF(&list->references, &i);
+    if (i > 0)
+        return;
+    sk_SSL_CREDENTIAL_pop_free(list->creds, SSL_CREDENTIAL_free);
+    CRYPTO_FREE_REF(&list->references);
+    OPENSSL_free(list);
+}
+
+void ossl_ssl_ctx_free_sni_credentials(SSL_CTX *ctx)
+{
+    SNI_ENTRY *entry;
+
+    while ((entry = ossl_rbt_root(&sni_entry_type, &ctx->sni_credentials))
+        != NULL) {
+        ossl_rbt_remove(&sni_entry_type, &ctx->sni_credentials, entry);
+        sni_entry_free(entry);
+    }
+    CRYPTO_THREAD_lock_free(ctx->sni_credentials_lock);
+    ctx->sni_credentials_lock = NULL;
+}
+
+/*
+ * Find the wildcard entry matching key, an exact value.  The entry over the
+ * longest suffix wins, and for the same suffix "*." wins over ".".  The
+ * caller holds the lock.
+ */
+static SNI_ENTRY *sni_find_wildcard(SSL_CTX *ctx, const SNI_ENTRY *key)
+{
+    uint8_t buf[HOSTNAME_MAX_LEN + 1];
+    const uint8_t *name = key->value, *dot;
+    size_t len = key->value_len, off = 0, first = 0;
+    SNI_ENTRY wild = *key, *found;
+
+    wild.value = buf;
+    if ((dot = memchr(name, '.', len)) != NULL)
+        first = (size_t)(dot - name) + 1;
+    /* Each suffix, longest first: the whole name, then after each dot. */
+    for (;;) {
+        if (off == first && off > 0 && ctx->sni_label_wildcard_count > 0) {
+            buf[0] = '*';
+            buf[1] = '.';
+            memcpy(buf + 2, name + off, len - off);
+            wild.value_len = 2 + len - off;
+            found = ossl_rbt_find(&sni_entry_type, &ctx->sni_credentials,
+                &wild);
+            if (found != NULL)
+                return found;
+        }
+        if (ctx->sni_subtree_wildcard_count > 0) {
+            buf[0] = '.';
+            memcpy(buf + 1, name + off, len - off);
+            wild.value_len = 1 + len - off;
+            found = ossl_rbt_find(&sni_entry_type, &ctx->sni_credentials,
+                &wild);
+            if (found != NULL)
+                return found;
+        } else if (off >= first) {
+            return NULL;
+        }
+        if ((dot = memchr(name + off, '.', len - off)) == NULL)
+            return NULL;
+        off = (size_t)(dot - name) + 1;
+    }
+}
+
+int ossl_ssl_ctx_sni_credentials(SSL_CTX *ctx, int name_type,
+    const uint8_t *sni, size_t sni_len, SSL_CREDENTIAL_LIST **out_list)
+{
+    uint8_t buf[HOSTNAME_MAX_LEN];
+    SNI_ENTRY key, *found;
+    int ret = 0, i;
+
+    *out_list = NULL;
+    /* A value that cannot be mapped is not mapped. */
+    if (!sni_key(&key, buf, name_type, sni, sni_len, 0))
+        return 1;
+
+    if (!CRYPTO_THREAD_read_lock(ctx->sni_credentials_lock))
+        return 0;
+    found = ossl_rbt_find(&sni_entry_type, &ctx->sni_credentials, &key);
+    if (found == NULL
+        && (ctx->sni_label_wildcard_count > 0
+            || ctx->sni_subtree_wildcard_count > 0))
+        found = sni_find_wildcard(ctx, &key);
+    if (found == NULL) {
+        ret = 1;
+    } else if (CRYPTO_UP_REF(&found->list->references, &i)) {
+        *out_list = found->list;
+        ret = 1;
+    }
+    CRYPTO_THREAD_unlock(ctx->sni_credentials_lock);
+    return ret;
+}
+
+int SSL_CTX_map_sni_to_credentials(SSL_CTX *ctx, int name_type,
+    const uint8_t *sni, size_t sni_len,
+    const STACK_OF(SSL_CREDENTIAL) *creds)
+{
+    uint8_t buf[HOSTNAME_MAX_LEN];
+    SNI_ENTRY key, *entry;
+    size_t *count;
+    int ret = 0;
+
+    if (ctx == NULL || sni == NULL || creds == NULL) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_NULL_PARAMETER);
+        return 0;
+    }
+    if (sk_SSL_CREDENTIAL_num(creds) <= 0
+        || !sni_key(&key, buf, name_type, sni, sni_len, 1)) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_INVALID_ARGUMENT);
+        return 0;
+    }
+    if ((entry = sni_entry_new(&key)) == NULL)
+        return 0;
+    if ((entry->list = credential_list_new(creds)) == NULL)
+        goto err;
+
+    if (!CRYPTO_THREAD_write_lock(ctx->sni_credentials_lock))
+        goto err;
+    if (ossl_rbt_insert(&sni_entry_type, &ctx->sni_credentials, entry)
+        != NULL) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_INVALID_ARGUMENT);
+    } else {
+        if ((count = sni_wildcard_count(ctx, entry)) != NULL)
+            (*count)++;
+        entry = NULL;
+        ret = 1;
+    }
+    CRYPTO_THREAD_unlock(ctx->sni_credentials_lock);
+err:
+    sni_entry_free(entry);
+    return ret;
+}
+
+int SSL_CTX_map_sni_to_sni_credentials(SSL_CTX *ctx, int name_type,
+    const uint8_t *sni, size_t sni_len, int existing_name_type,
+    const uint8_t *existing_sni, size_t existing_sni_len)
+{
+    uint8_t buf[HOSTNAME_MAX_LEN], existing_buf[HOSTNAME_MAX_LEN];
+    SNI_ENTRY key, existing_key, *entry, *found;
+    size_t *count;
+    int ret = 0, i;
+
+    if (ctx == NULL || sni == NULL || existing_sni == NULL) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_NULL_PARAMETER);
+        return 0;
+    }
+    if (!sni_key(&key, buf, name_type, sni, sni_len, 1)
+        || !sni_key(&existing_key, existing_buf, existing_name_type,
+            existing_sni, existing_sni_len, 1)) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_INVALID_ARGUMENT);
+        return 0;
+    }
+    if ((entry = sni_entry_new(&key)) == NULL)
+        return 0;
+
+    if (!CRYPTO_THREAD_write_lock(ctx->sni_credentials_lock))
+        goto err;
+    found = ossl_rbt_find(&sni_entry_type, &ctx->sni_credentials,
+        &existing_key);
+    if (found == NULL) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_INVALID_ARGUMENT);
+    } else if (CRYPTO_UP_REF(&found->list->references, &i)) {
+        entry->list = found->list;
+        if (ossl_rbt_insert(&sni_entry_type, &ctx->sni_credentials, entry)
+            != NULL) {
+            ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_INVALID_ARGUMENT);
+        } else {
+            if ((count = sni_wildcard_count(ctx, entry)) != NULL)
+                (*count)++;
+            entry = NULL;
+            ret = 1;
+        }
+    }
+    CRYPTO_THREAD_unlock(ctx->sni_credentials_lock);
+err:
+    sni_entry_free(entry);
+    return ret;
+}
+
+int SSL_CTX_remap_sni_to_credentials(SSL_CTX *ctx, int name_type,
+    const uint8_t *sni, size_t sni_len,
+    const STACK_OF(SSL_CREDENTIAL) *creds)
+{
+    uint8_t buf[HOSTNAME_MAX_LEN];
+    SNI_ENTRY key, *found;
+    SSL_CREDENTIAL_LIST *new_list, *old_list = NULL;
+    int ret = 0;
+
+    if (ctx == NULL || sni == NULL || creds == NULL) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_NULL_PARAMETER);
+        return 0;
+    }
+    if (sk_SSL_CREDENTIAL_num(creds) <= 0
+        || !sni_key(&key, buf, name_type, sni, sni_len, 1)) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_INVALID_ARGUMENT);
+        return 0;
+    }
+    if ((new_list = credential_list_new(creds)) == NULL)
+        return 0;
+
+    if (!CRYPTO_THREAD_write_lock(ctx->sni_credentials_lock))
+        goto err;
+    found = ossl_rbt_find(&sni_entry_type, &ctx->sni_credentials, &key);
+    if (found == NULL) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_INVALID_ARGUMENT);
+    } else {
+        old_list = found->list;
+        found->list = new_list;
+        new_list = NULL;
+        ret = 1;
+    }
+    CRYPTO_THREAD_unlock(ctx->sni_credentials_lock);
+err:
+    /* Handshakes still using the old list hold their own references. */
+    ossl_ssl_credential_list_free(old_list);
+    ossl_ssl_credential_list_free(new_list);
+    return ret;
+}
+
+int SSL_CTX_unmap_sni(SSL_CTX *ctx, int name_type, const uint8_t *sni,
+    size_t sni_len)
+{
+    uint8_t buf[HOSTNAME_MAX_LEN];
+    SNI_ENTRY key, *found;
+    size_t *count;
+
+    if (ctx == NULL || sni == NULL) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_NULL_PARAMETER);
+        return 0;
+    }
+    if (!sni_key(&key, buf, name_type, sni, sni_len, 1)) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_INVALID_ARGUMENT);
+        return 0;
+    }
+
+    if (!CRYPTO_THREAD_write_lock(ctx->sni_credentials_lock))
+        return 0;
+    found = ossl_rbt_find(&sni_entry_type, &ctx->sni_credentials, &key);
+    if (found != NULL) {
+        ossl_rbt_remove(&sni_entry_type, &ctx->sni_credentials, found);
+        if ((count = sni_wildcard_count(ctx, found)) != NULL)
+            (*count)--;
+    }
+    CRYPTO_THREAD_unlock(ctx->sni_credentials_lock);
+
+    if (found == NULL) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_INVALID_ARGUMENT);
+        return 0;
+    }
+    sni_entry_free(found);
     return 1;
 }
 

@@ -1780,7 +1780,7 @@ EXT_RETURN tls_construct_ctos_trust_anchors(SSL_CONNECTION *s, WPACKET *pkt,
      * first entry only.
      */
     if (context == SSL_EXT_TLS1_3_CERTIFICATE) {
-        if (s->s3.tmp.credential == NULL || chainidx != 0)
+        if (!s->s3.tmp.tai_matched || chainidx != 0)
             return EXT_RETURN_NOT_SENT;
 
         if (!WPACKET_put_bytes_u16(pkt, TLSEXT_TYPE_trust_anchors)

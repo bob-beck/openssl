@@ -4909,36 +4909,46 @@ int ossl_tls_credential_usable(SSL_CONNECTION *s, const SSL_CREDENTIAL *cred)
     return find_sig_alg_for_credential(s, cred) != NULL;
 }
 
+/* Choose cred if some shared signature algorithm works with it. */
+static int choose_if_usable(SSL_CONNECTION *s, SSL_CREDENTIAL *cred)
+{
+    const SIGALG_LOOKUP *lu = find_sig_alg_for_credential(s, cred);
+
+    if (lu == NULL)
+        return 0;
+    s->s3.tmp.credential = cred;
+    s->s3.tmp.sigalg = lu;
+    return 1;
+}
+
 /*
- * When the peer requested particular trust anchors, try to select a
- * configured credential that satisfies the request.  Returns 1 and sets
+ * Select a credential for the connection: the first usable credential, in
+ * list order, that matches a trust anchor ID the peer requested or, on a
+ * mapped SNI list, does not require a match.  Returns 1 and sets
  * s->s3.tmp.credential and s->s3.tmp.sigalg on success; returns 0 without
- * setting them when no credential is selected, in which case the caller
- * falls back to the legacy certificate path.
+ * setting them when no credential is selected.  s->s3.tmp.tai_matched is
+ * set when the credential was chosen for a requested trust anchor ID.
  */
 static int choose_credential(SSL_CONNECTION *s)
 {
-    int i;
-
-    /* Only negotiate credentials when the peer requested trust anchors. */
-    if (!s->ext.peer_sent_trust_anchors || s->cert->credentials == NULL)
-        return 0;
+    STACK_OF(SSL_CREDENTIAL) *creds = ossl_ssl_connection_credentials(s);
+    int i, matched;
 
     /* Credentials are consulted in configured order, which is preference. */
-    for (i = 0; i < sk_SSL_CREDENTIAL_num(s->cert->credentials); i++) {
-        SSL_CREDENTIAL *cred = sk_SSL_CREDENTIAL_value(s->cert->credentials, i);
-        const SIGALG_LOOKUP *lu;
+    for (i = 0; i < sk_SSL_CREDENTIAL_num(creds); i++) {
+        SSL_CREDENTIAL *cred = sk_SSL_CREDENTIAL_value(creds, i);
 
-        if (!ossl_ssl_credential_matches_request(cred,
+        matched = s->ext.peer_sent_trust_anchors
+            && ossl_ssl_credential_matches_request(cred,
                 s->ext.peer_requested_trust_anchors,
-                s->ext.peer_requested_trust_anchors_len))
+                s->ext.peer_requested_trust_anchors_len);
+        if (!matched
+            && (s->ext.sni_credentials == NULL || cred->must_match_issuer))
             continue;
-        if ((lu = find_sig_alg_for_credential(s, cred)) == NULL)
-            continue;
-
-        s->s3.tmp.credential = cred;
-        s->s3.tmp.sigalg = lu;
-        return 1;
+        if (choose_if_usable(s, cred)) {
+            s->s3.tmp.tai_matched = matched;
+            return 1;
+        }
     }
 
     return 0;
@@ -4951,6 +4961,7 @@ int tls_choose_sigalg(SSL_CONNECTION *s, int fatalerrs)
 
     s->s3.tmp.cert = NULL;
     s->s3.tmp.credential = NULL;
+    s->s3.tmp.tai_matched = 0;
     s->s3.tmp.sigalg = NULL;
 
     /*
@@ -4962,6 +4973,15 @@ int tls_choose_sigalg(SSL_CONNECTION *s, int fatalerrs)
      */
     if (SSL_CONNECTION_IS_VERSION13(s) && choose_credential(s))
         return 1;
+
+    /* A mapped SNI list is never followed by the certificate slots. */
+    if (SSL_CONNECTION_IS_VERSION13(s) && s->ext.sni_credentials != NULL) {
+        if (!fatalerrs)
+            return 1;
+        SSLfatal(s, SSL_AD_HANDSHAKE_FAILURE,
+            SSL_R_NO_SUITABLE_SIGNATURE_ALGORITHM);
+        return 0;
+    }
 
     if (SSL_CONNECTION_IS_VERSION13(s)) {
         lu = find_sig_alg(s, NULL, NULL);

@@ -31,7 +31,8 @@ SHARED_SOURCE[../libssl]=\
 # For shared builds libssl also needs its own copy of the internal
 # libcrypto functions it calls, which libcrypto does not export.
 SHARED_SOURCE[../libssl]=\
-        ../crypto/x509/x509_tai.c \
+        ../crypto/x509/x509_tai.c ../crypto/x509/x509_hostname.c \
+        ../crypto/ctype.c \
         ../crypto/mtc/mtc_ca_adv.c \
         ../crypto/pool/pool.c \
         ../crypto/siphash/siphash.c

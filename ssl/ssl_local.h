@@ -38,6 +38,7 @@
 #include "internal/bio.h"
 #include "internal/ktls.h"
 #include "internal/list.h"
+#include "internal/ossl_rbtree.h"
 #include "internal/time.h"
 #include "internal/ssl.h"
 #include "internal/cryptlib.h"
@@ -875,6 +876,8 @@ typedef struct x509_hs_cache_entry_st {
 
 DEFINE_STACK_OF(X509_HS_CACHE_ENT)
 
+typedef struct ssl_credential_list_st SSL_CREDENTIAL_LIST;
+
 struct ssl_ctx_st {
     OSSL_LIB_CTX *libctx;
 
@@ -887,6 +890,16 @@ struct ssl_ctx_st {
     struct x509_store_st /* X509_STORE */ *cert_store;
     LHASH_OF(SSL_SESSION) *sessions;
     STACK_OF(X509_HS_CACHE_ENT) *handshake_certs;
+    /*
+     * SNI values mapped to credential lists, and how many of them are
+     * one-label ("*.") and subtree (".") wildcards.  sni_credentials_lock
+     * covers the tree, the list pointer in each of its entries, and the
+     * counts.
+     */
+    CRYPTO_RWLOCK *sni_credentials_lock;
+    struct ossl_rbt_tree sni_credentials;
+    size_t sni_label_wildcard_count;
+    size_t sni_subtree_wildcard_count;
     EVP_MAC *hmac;
     EVP_MD *sha256;
     EVP_CIPHER *tktenc;
@@ -1540,6 +1553,11 @@ struct ssl_connection_st {
              */
             SSL_CREDENTIAL *credential;
             /*
+             * Whether credential was chosen for a trust anchor ID the peer
+             * requested.
+             */
+            int tai_matched;
+            /*
              * signature algorithms peer reports: e.g. supported signature
              * algorithms extension for server or as part of a certificate
              * request for client.
@@ -1861,6 +1879,13 @@ struct ssl_connection_st {
          * given rather than building a path.
          */
         int peer_matched_trust_anchor;
+
+        /*
+         * The credential list the received SNI value is mapped to, with a
+         * reference, or NULL.  When set, credentials are chosen from this
+         * list alone.
+         */
+        SSL_CREDENTIAL_LIST *sni_credentials;
 
         /*
          * The RequestedTrustAnchorList this client advertises, as wire-format
@@ -2812,6 +2837,46 @@ struct ssl_credential_st {
 /* STACK_OF(SSL_CREDENTIAL) is declared publicly in <openssl/ssl.h.in>. */
 
 /**
+ * @struct ssl_credential_list_st
+ * @brief An ordered list of credentials that SNI values can be mapped to.
+ *
+ * A list does not change once created.  Each SNI value mapped to it holds a
+ * reference, and so does each connection using it.
+ */
+struct ssl_credential_list_st {
+    STACK_OF(SSL_CREDENTIAL) *creds; /**< in preference order, each referenced */
+    CRYPTO_REF_COUNT references; /**< references on the list */
+};
+
+/**
+ * @brief Find the credential list an SNI value is mapped to.
+ *
+ * @param ctx the context whose mappings are searched
+ * @param name_type the value's ServerName NameType
+ * @param sni the value, not NUL-terminated
+ * @param sni_len the length of sni in bytes
+ * @param out_list set to the mapped list, with a reference the caller must
+ *        release with ossl_ssl_credential_list_free(), or to NULL if the
+ *        value is not mapped
+ * @returns 1 on success, whether or not the value is mapped, 0 on error
+ */
+int ossl_ssl_ctx_sni_credentials(SSL_CTX *ctx, int name_type,
+    const uint8_t *sni, size_t sni_len, SSL_CREDENTIAL_LIST **out_list);
+
+/**
+ * @brief Release a reference on a credential list.
+ * @param list the list, freed when its last reference is released; NULL is
+ *        ignored
+ */
+void ossl_ssl_credential_list_free(SSL_CREDENTIAL_LIST *list);
+
+/**
+ * @brief Free a context's SNI value mappings and their lock.
+ * @param ctx the context being freed
+ */
+void ossl_ssl_ctx_free_sni_credentials(SSL_CTX *ctx);
+
+/**
  * @brief Create an empty credential of the given form.
  *
  * The credential is created with one reference and populated with the
@@ -2916,6 +2981,15 @@ int ossl_ssl_trust_anchor_pattern_contains(const uint8_t *pattern,
  *          key, 0 otherwise.
  */
 int ossl_tls_credential_usable(SSL_CONNECTION *s, const SSL_CREDENTIAL *cred);
+
+/**
+ * @brief The credentials a connection selects from, in preference order.
+ * @param s the connection
+ * @returns the credentials of the list the received SNI value is mapped to,
+ *          if there is one, and otherwise the connection's credential stack,
+ *          or NULL if it has none.  The caller does not own the stack.
+ */
+STACK_OF(SSL_CREDENTIAL) *ossl_ssl_connection_credentials(SSL_CONNECTION *s);
 
 /**
  * @brief Check whether a credential matches a requested trust anchor list.
