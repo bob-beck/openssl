@@ -4914,7 +4914,8 @@ int ossl_tls_credential_usable(SSL_CONNECTION *s, const SSL_CREDENTIAL *cred)
  * configured credential that satisfies the request.  Returns 1 and sets
  * s->s3.tmp.credential and s->s3.tmp.sigalg on success; returns 0 without
  * setting them when no credential is selected, in which case the caller
- * falls back to the legacy certificate path.
+ * falls back to the legacy certificate path.  s->s3.tmp.tai_matched is set
+ * when the credential was chosen for a requested trust anchor ID.
  */
 static int choose_credential(SSL_CONNECTION *s)
 {
@@ -4939,6 +4940,7 @@ static int choose_credential(SSL_CONNECTION *s)
 
         s->s3.tmp.credential = cred;
         s->s3.tmp.sigalg = lu;
+        s->s3.tmp.tai_matched = 1;
         return 1;
     }
 
@@ -4952,6 +4954,7 @@ int tls_choose_sigalg(SSL_CONNECTION *s, int fatalerrs)
 
     s->s3.tmp.cert = NULL;
     s->s3.tmp.credential = NULL;
+    s->s3.tmp.tai_matched = 0;
     s->s3.tmp.sigalg = NULL;
 
     /*
