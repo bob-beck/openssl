@@ -1545,6 +1545,23 @@ static int final_server_name(SSL_CONNECTION *s, unsigned int context, int sent)
             s->session_ctx->ext.servername_arg);
 
     /*
+     * A received SNI value mapped in the context the connection has after
+     * the callback selects the credentials for a TLS 1.3 handshake.
+     */
+    if (s->server && sent && s->ext.hostname != NULL
+        && SSL_CONNECTION_IS_VERSION13(s)
+        && ret != SSL_TLSEXT_ERR_ALERT_FATAL) {
+        ossl_ssl_credential_list_free(s->ext.sni_credentials);
+        s->ext.sni_credentials = NULL;
+        if (!ossl_ssl_ctx_sni_credentials(SSL_CONNECTION_GET_CTX(s),
+                TLSEXT_NAMETYPE_host_name, (const uint8_t *)s->ext.hostname,
+                strlen(s->ext.hostname), &s->ext.sni_credentials)) {
+            SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
+            return 0;
+        }
+    }
+
+    /*
      * For servers, propagate the SNI hostname from the temporary
      * storage in the SSL to the persistent SSL_SESSION, now that we
      * know we accepted it.

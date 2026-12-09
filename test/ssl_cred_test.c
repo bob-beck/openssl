@@ -1557,25 +1557,6 @@ err:
 }
 
 /*
- * Set the server connection's mapped SNI list from the SSL_CTX passed as
- * arg, as the SNI lookup will.
- */
-static int set_sni_credentials_cb(SSL *s, ossl_unused int *al, void *arg)
-{
-    SSL_CONNECTION *sc = SSL_CONNECTION_FROM_SSL(s);
-    const char *name = SSL_get_servername(s, TLSEXT_NAMETYPE_host_name);
-
-    if (sc == NULL || name == NULL)
-        return SSL_TLSEXT_ERR_ALERT_FATAL;
-    ossl_ssl_credential_list_free(sc->ext.sni_credentials);
-    sc->ext.sni_credentials = NULL;
-    if (!ossl_ssl_ctx_sni_credentials(arg, TLSEXT_NAMETYPE_host_name,
-            (const uint8_t *)name, strlen(name), &sc->ext.sni_credentials))
-        return SSL_TLSEXT_ERR_ALERT_FATAL;
-    return SSL_TLSEXT_ERR_OK;
-}
-
-/*
  * Hand-shake a client that sends the SNI value example.com and requests
  * |requested| (a wire-format list, or NULL for no request), with a server
  * that has a default certificate and maps example.com to |creds|.  *ok is
@@ -1618,10 +1599,7 @@ static int mapped_list_handshake(SSL_CREDENTIAL **creds, size_t ncreds,
             NULL))
         || !TEST_true(SSL_CTX_map_sni_to_credentials(sctx,
             TLSEXT_NAMETYPE_host_name, (const uint8_t *)"example.com", 11,
-            stack))
-        || !TEST_true(SSL_CTX_set_tlsext_servername_callback(sctx,
-            set_sni_credentials_cb))
-        || !TEST_true(SSL_CTX_set_tlsext_servername_arg(sctx, sctx)))
+            stack)))
         goto err;
 
     if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl, NULL,
@@ -1726,6 +1704,159 @@ err:
     return ret;
 }
 
+/*
+ * Hand-shake a client that sends the SNI value |sent| (NULL for none) and
+ * requests no trust anchors, with a server that has a default certificate
+ * and maps |mapped1| and, unless it is NULL, |mapped2| each to a list holding
+ * one credential.  *ok is whether the handshake succeeded; on success,
+ * *used_slots is whether the server sent its default certificate.
+ */
+static int sni_lookup_handshake(const char *sent, const char *mapped1,
+    SSL_CREDENTIAL *cred1, const char *mapped2, SSL_CREDENTIAL *cred2,
+    int *ok, int *used_slots)
+{
+    static const unsigned int ext_context
+        = SSL_EXT_CLIENT_HELLO | SSL_EXT_TLS1_3_CERTIFICATE;
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    STACK_OF(SSL_CREDENTIAL) *stack1 = NULL, *stack2 = NULL;
+    X509 *x = NULL;
+    EVP_PKEY *key = NULL;
+    int ret = 0;
+
+    cert_ext_add_count = 0;
+    if (!TEST_true(make_cert_and_key(&x, &key))
+        || !TEST_ptr(stack1 = sk_SSL_CREDENTIAL_new_null())
+        || !TEST_ptr(stack2 = sk_SSL_CREDENTIAL_new_null())
+        || !TEST_true(sk_SSL_CREDENTIAL_push(stack1, cred1))
+        || (mapped2 != NULL
+            && !TEST_true(sk_SSL_CREDENTIAL_push(stack2, cred2))))
+        goto err;
+
+    if (!TEST_ptr(sctx = SSL_CTX_new_ex(NULL, NULL, TLS_server_method()))
+        || !TEST_ptr(cctx = SSL_CTX_new_ex(NULL, NULL, TLS_client_method()))
+        || !TEST_true(SSL_CTX_set_min_proto_version(sctx, TLS1_3_VERSION))
+        || !TEST_true(SSL_CTX_set_min_proto_version(cctx, TLS1_3_VERSION))
+        || !TEST_true(SSL_CTX_use_certificate(sctx, x))
+        || !TEST_true(SSL_CTX_use_PrivateKey(sctx, key))
+        || !TEST_true(SSL_CTX_add_custom_ext(sctx, TEST_CERT_EXT_TYPE,
+            ext_context, cert_ext_add_cb, NULL, NULL, cert_ext_parse_cb, NULL))
+        || !TEST_true(SSL_CTX_add_custom_ext(cctx, TEST_CERT_EXT_TYPE,
+            ext_context, cert_ext_add_cb, NULL, NULL, cert_ext_parse_cb,
+            NULL))
+        || !TEST_true(SSL_CTX_map_sni_to_credentials(sctx,
+            TLSEXT_NAMETYPE_host_name, (const uint8_t *)mapped1,
+            strlen(mapped1), stack1))
+        || (mapped2 != NULL
+            && !TEST_true(SSL_CTX_map_sni_to_credentials(sctx,
+                TLSEXT_NAMETYPE_host_name, (const uint8_t *)mapped2,
+                strlen(mapped2), stack2))))
+        goto err;
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl, NULL,
+            NULL))
+        || (sent != NULL
+            && !TEST_true(SSL_set_tlsext_host_name(clientssl, sent))))
+        goto err;
+    *ok = create_ssl_connection(serverssl, clientssl, SSL_ERROR_NONE);
+    if (*ok)
+        *used_slots = cert_ext_add_count != 0;
+    else
+        ERR_clear_error();
+    ret = 1;
+err:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    sk_SSL_CREDENTIAL_free(stack1);
+    sk_SSL_CREDENTIAL_free(stack2);
+    X509_free(x);
+    EVP_PKEY_free(key);
+    return ret;
+}
+
+/*
+ * The SNI value a client sends selects the list it is mapped to, exactly or
+ * through a wildcard, with an exact mapping taking precedence.  A client
+ * sending no SNI value, or one that is not mapped, gets the default
+ * certificate.
+ */
+static const struct {
+    const char *sent;
+    const char *mapped1;
+    int strict1;
+    const char *mapped2;
+    int ok;
+    int used_slots;
+} sni_lookup_tests[] = {
+    /* An exact mapping, matched case-insensitively. */
+    { "EXAMPLE.com", "example.com", 0, NULL, 1, 0 },
+    /* A wildcard over one label. */
+    { "www.example.com", "*.example.com", 0, NULL, 1, 0 },
+    /* A wildcard does not match the name it is over, or two labels. */
+    { "example.com", "*.example.com", 0, NULL, 1, 1 },
+    { "a.b.example.com", "*.example.com", 0, NULL, 1, 1 },
+    /* No SNI value. */
+    { NULL, "example.com", 0, NULL, 1, 1 },
+    /*
+     * A wildcard list that cannot serve the client fails the handshake,
+     * but an exact mapping that can takes precedence over it.
+     */
+    { "www.example.com", "*.example.com", 1, NULL, 0, 0 },
+    { "www.example.com", "*.example.com", 1, "www.example.com", 1, 0 },
+    /* A subtree covers the name after its dot and any depth below it. */
+    { "example.com", ".example.com", 0, NULL, 1, 0 },
+    { "a.b.example.com", ".example.com", 0, NULL, 1, 0 },
+    { "example.net", ".example.com", 0, NULL, 1, 1 },
+    /*
+     * For the same name a "*." wildcard takes precedence over a subtree,
+     * and a subtree over a longer name over one over a shorter name.
+     */
+    { "www.example.com", ".example.com", 1, "*.example.com", 1, 0 },
+    { "a.b.example.com", ".example.com", 1, ".b.example.com", 1, 0 },
+};
+
+static int test_sni_lookup(int idx)
+{
+    SSL_CREDENTIAL *fallback = NULL, *strict = NULL;
+    X509 *x = NULL;
+    EVP_PKEY *key = NULL;
+    int ok = 0, used_slots = -1, ret = 0;
+
+#if defined(OPENSSL_NO_EC) || defined(OPENSSL_NO_TLS1_3)
+    return TEST_skip("EC or TLS 1.3 is disabled");
+#endif /* defined(OPENSSL_NO_EC) || defined(OPENSSL_NO_TLS1_3) */
+
+    /*
+     * fallback has no trust anchor and does not require a match; strict
+     * serves trust anchor 32473.1 and requires a match, so it cannot serve a
+     * client that requests no trust anchors.
+     */
+    if (!TEST_true(make_cert_and_key(&x, &key))
+        || !TEST_ptr(fallback = make_served_credential(x, key, NULL, 0))
+        || !TEST_ptr(strict = make_served_credential(x, key, tai_id,
+                         sizeof(tai_id))))
+        goto err;
+    SSL_CREDENTIAL_set_must_match_issuer(strict, 1);
+
+    if (!TEST_true(sni_lookup_handshake(sni_lookup_tests[idx].sent,
+            sni_lookup_tests[idx].mapped1,
+            sni_lookup_tests[idx].strict1 ? strict : fallback,
+            sni_lookup_tests[idx].mapped2, fallback, &ok, &used_slots))
+        || !TEST_int_eq(ok, sni_lookup_tests[idx].ok)
+        || (ok && !TEST_int_eq(used_slots, sni_lookup_tests[idx].used_slots)))
+        goto err;
+
+    ret = 1;
+err:
+    SSL_CREDENTIAL_free(fallback);
+    SSL_CREDENTIAL_free(strict);
+    X509_free(x);
+    EVP_PKEY_free(key);
+    return ret;
+}
+
 int setup_tests(void)
 {
     ADD_TEST(test_credential_object);
@@ -1748,5 +1879,6 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_client_credential_selected, 2);
     ADD_TEST(test_sni_credentials);
     ADD_ALL_TESTS(test_mapped_list_selected, 5);
+    ADD_ALL_TESTS(test_sni_lookup, OSSL_NELEM(sni_lookup_tests));
     return 1;
 }
