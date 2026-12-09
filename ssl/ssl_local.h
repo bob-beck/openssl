@@ -1553,6 +1553,11 @@ struct ssl_connection_st {
              */
             SSL_CREDENTIAL *credential;
             /*
+             * Whether credential was chosen for a trust anchor ID the peer
+             * requested.
+             */
+            int tai_matched;
+            /*
              * signature algorithms peer reports: e.g. supported signature
              * algorithms extension for server or as part of a certificate
              * request for client.
