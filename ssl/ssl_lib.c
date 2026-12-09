@@ -634,6 +634,8 @@ int ossl_ssl_connection_reset(SSL *s)
     sc->ext.peer_available_trust_anchors = NULL;
     sc->ext.peer_available_trust_anchors_len = 0;
     sc->ext.peer_matched_trust_anchor = 0;
+    ossl_ssl_credential_list_free(sc->ext.sni_credentials);
+    sc->ext.sni_credentials = NULL;
 
     if (sc->renegotiate) {
         ERR_raise(ERR_LIB_SSL, ERR_R_INTERNAL_ERROR);
@@ -1682,6 +1684,7 @@ void ossl_ssl_connection_free(SSL *ssl)
     /* Free up if allocated */
 
     OPENSSL_free(s->ext.hostname);
+    ossl_ssl_credential_list_free(s->ext.sni_credentials);
     SSL_CTX_free(s->session_ctx);
     OPENSSL_free(s->ext.peer_ecpointformats);
     OPENSSL_free(s->ext.supportedgroups);
