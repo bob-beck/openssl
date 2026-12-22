@@ -916,6 +916,28 @@ int SSL_CTX_unmap_sni(SSL_CTX *ctx, int name_type, const uint8_t *sni,
     return 1;
 }
 
+int SSL_CTX_sni_is_mapped(SSL_CTX *ctx, int name_type, const uint8_t *sni,
+    size_t sni_len)
+{
+    uint8_t buf[HOSTNAME_MAX_LEN];
+    SNI_ENTRY key;
+    int ret;
+
+    if (ctx == NULL || sni == NULL) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_NULL_PARAMETER);
+        return 0;
+    }
+    /* A value that cannot be mapped is not mapped. */
+    if (!sni_key(&key, buf, name_type, sni, sni_len, 1))
+        return 0;
+
+    if (!CRYPTO_THREAD_read_lock(ctx->sni_credentials_lock))
+        return 0;
+    ret = ossl_rbt_find(&sni_entry_type, &ctx->sni_credentials, &key) != NULL;
+    CRYPTO_THREAD_unlock(ctx->sni_credentials_lock);
+    return ret;
+}
+
 static size_t credential_size(const SSL_CREDENTIAL *cred)
 {
     size_t total = 0;

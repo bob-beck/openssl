@@ -1668,6 +1668,12 @@ static int unmap_host(SSL_CTX *ctx, const char *name)
         (const uint8_t *)name, strlen(name));
 }
 
+static int host_is_mapped(SSL_CTX *ctx, const char *name)
+{
+    return SSL_CTX_sni_is_mapped(ctx, TLSEXT_NAMETYPE_host_name,
+        (const uint8_t *)name, strlen(name));
+}
+
 /* Look up a host_name, returning its list's credential count or -1. */
 static int mapped_count(SSL_CTX *ctx, const char *name)
 {
@@ -1857,8 +1863,26 @@ static int test_sni_credentials(void)
         || !TEST_int_eq(mapped_count(ctx, "c.example.org"), 1))
         goto err;
 
+    /* Only a value's own mapping counts, not a wildcard that matches it. */
+    if (!TEST_int_eq(host_is_mapped(ctx, "exact.EXAMPLE.org"), 1)
+        || !TEST_int_eq(host_is_mapped(ctx, "*.example.org"), 1)
+        || !TEST_int_eq(host_is_mapped(ctx, ".Example.org"), 1)
+        || !TEST_int_eq(host_is_mapped(ctx, ".b.example.org"), 1)
+        || !TEST_int_eq(host_is_mapped(ctx, "example.org"), 0)
+        || !TEST_int_eq(host_is_mapped(ctx, "a.example.org"), 0)
+        || !TEST_int_eq(host_is_mapped(ctx, "a.b.example.org"), 0)
+        || !TEST_int_eq(host_is_mapped(ctx, ".a.example.org"), 0)
+        || !TEST_int_eq(host_is_mapped(ctx, "*.b.example.org"), 0)
+        || !TEST_int_eq(host_is_mapped(ctx, "example..org"), 0)
+        || !TEST_int_eq(host_is_mapped(NULL, "example.org"), 0)
+        || !TEST_int_eq(SSL_CTX_sni_is_mapped(ctx, TLSEXT_NAMETYPE_host_name,
+                            NULL, 0),
+            0))
+        goto err;
+
     /* Unmapping the wildcards stops them matching. */
     if (!TEST_true(unmap_host(ctx, ".example.org"))
+        || !TEST_int_eq(host_is_mapped(ctx, ".example.org"), 0)
         || !TEST_true(unmap_host(ctx, ".b.example.org"))
         || !TEST_true(unmap_host(ctx, "*.example.org"))
         || !TEST_size_t_eq(ctx->sni_label_wildcard_count, 0)
