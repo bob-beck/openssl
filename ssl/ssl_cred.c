@@ -14,13 +14,13 @@
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
+#include <openssl/pool.h>
 #include <openssl/posix_time.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 
 #include "crypto/ctype.h"
 #include "crypto/x509.h"
-#include "internal/pool.h"
 #include "internal/refcount.h"
 #include "internal/ssl_unwrap.h"
 

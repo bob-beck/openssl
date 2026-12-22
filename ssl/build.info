@@ -33,9 +33,7 @@ SHARED_SOURCE[../libssl]=\
 SHARED_SOURCE[../libssl]=\
         ../crypto/x509/x509_tai.c ../crypto/x509/x509_hostname.c \
         ../crypto/ctype.c \
-        ../crypto/mtc/mtc_ca_adv.c \
-        ../crypto/pool/pool.c \
-        ../crypto/siphash/siphash.c
+        ../crypto/mtc/mtc_ca_adv.c
 
 IF[{- !$disabled{'deprecated-3.0'} -}]
   SOURCE[../libssl]=ssl_rsa_legacy.c

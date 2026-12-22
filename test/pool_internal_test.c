@@ -12,7 +12,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include <internal/pool.h>
+#include <openssl/pool.h>
 #include "testutil.h"
 #include "internal/nelem.h"
 
@@ -66,6 +66,13 @@ static int test_crypto_buffer(void)
     if (!TEST_size_t_eq(CRYPTO_BUFFER_len(b3), 5))
         ret = 0;
     if (!TEST_size_t_eq(CRYPTO_BUFFER_len(b4), 5))
+        ret = 0;
+
+    if (!TEST_ptr_null(CRYPTO_BUFFER_new(NULL, 5, NULL))
+        || !TEST_ptr_null(CRYPTO_BUFFER_new_from_static_data_unsafe(NULL, 5,
+            NULL))
+        || !TEST_ptr_null(CRYPTO_BUFFER_alloc(NULL, 5))
+        || !TEST_int_eq(CRYPTO_BUFFER_up_ref(NULL), 0))
         ret = 0;
 
     CRYPTO_BUFFER_free(NULL);

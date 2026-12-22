@@ -1,0 +1,97 @@
+/*
+ * {- join("\n * ", @autowarntext) -}
+ *
+ * Copyright 2026 The OpenSSL Project Authors. All Rights Reserved.
+ *
+ * Licensed under the Apache License 2.0 (the "License").  You may not use
+ * this file except in compliance with the License.  You can obtain a copy
+ * in the file LICENSE in the source distribution or at
+ * https://www.openssl.org/source/license.html
+ */
+
+/* clang-format off */
+{-
+use OpenSSL::stackhash qw(generate_stack_macros);
+-}
+/* clang-format on */
+
+#if !defined(OPENSSL_POOL_H)
+#define OPENSSL_POOL_H
+
+#include <stddef.h>
+
+#include <openssl/e_os2.h>
+#include <openssl/safestack.h>
+#include <openssl/types.h>
+
+#if defined(__cplusplus)
+extern "C" {
+#endif
+
+/* clang-format off */
+{-
+    generate_stack_macros("CRYPTO_BUFFER");
+-}
+/* clang-format on */
+
+/**
+ * @brief Create an empty buffer pool.
+ * @see CRYPTO_BUFFER_POOL_new(3)
+ */
+CRYPTO_BUFFER_POOL *CRYPTO_BUFFER_POOL_new(void);
+
+/**
+ * @brief Free a buffer pool, which must be empty.
+ * @see CRYPTO_BUFFER_POOL_free(3)
+ */
+void CRYPTO_BUFFER_POOL_free(CRYPTO_BUFFER_POOL *pool);
+
+/**
+ * @brief Create a buffer containing a copy of the given bytes.
+ * @see CRYPTO_BUFFER_new(3)
+ */
+CRYPTO_BUFFER *CRYPTO_BUFFER_new(const uint8_t *data, size_t len,
+    CRYPTO_BUFFER_POOL *pool);
+
+/**
+ * @brief Create a buffer whose contents the caller writes.
+ * @see CRYPTO_BUFFER_alloc(3)
+ */
+CRYPTO_BUFFER *CRYPTO_BUFFER_alloc(uint8_t **out_data, size_t len);
+
+/**
+ * @brief Create a buffer that aliases the given bytes without copying them.
+ * @see CRYPTO_BUFFER_new_from_static_data_unsafe(3)
+ */
+CRYPTO_BUFFER *CRYPTO_BUFFER_new_from_static_data_unsafe(const uint8_t *data,
+    size_t len, CRYPTO_BUFFER_POOL *pool);
+
+/**
+ * @brief Release a reference to a buffer.
+ * @see CRYPTO_BUFFER_free(3)
+ */
+void CRYPTO_BUFFER_free(CRYPTO_BUFFER *buf);
+
+/**
+ * @brief Take an additional reference to a buffer.
+ * @see CRYPTO_BUFFER_up_ref(3)
+ */
+int CRYPTO_BUFFER_up_ref(CRYPTO_BUFFER *buf);
+
+/**
+ * @brief Return a pointer to the bytes contained in a buffer.
+ * @see CRYPTO_BUFFER_data(3)
+ */
+const uint8_t *CRYPTO_BUFFER_data(const CRYPTO_BUFFER *buf);
+
+/**
+ * @brief Return the length, in bytes, of a buffer's contents.
+ * @see CRYPTO_BUFFER_len(3)
+ */
+size_t CRYPTO_BUFFER_len(const CRYPTO_BUFFER *buf);
+
+#if defined(__cplusplus)
+} /* extern C */
+#endif
+
+#endif /* !defined(OPENSSL_POOL_H) */

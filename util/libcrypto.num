@@ -6283,3 +6283,12 @@ OSSL_MTC_COSIGNER_cmp                   ?	4_2_0	EXIST::FUNCTION:
 X509_STORE_trust_mtc_cosigner           ?	4_2_0	EXIST::FUNCTION:
 OSSL_PROOF_PARAMS_set_mtc_cosigner_quorum ?	4_2_0	EXIST::FUNCTION:
 OSSL_PROOF_PARAMS_get_mtc_cosigner_quorum ?	4_2_0	EXIST::FUNCTION:
+CRYPTO_BUFFER_POOL_new                  ?	4_2_0	EXIST::FUNCTION:
+CRYPTO_BUFFER_POOL_free                 ?	4_2_0	EXIST::FUNCTION:
+CRYPTO_BUFFER_new                       ?	4_2_0	EXIST::FUNCTION:
+CRYPTO_BUFFER_alloc                     ?	4_2_0	EXIST::FUNCTION:
+CRYPTO_BUFFER_new_from_static_data_unsafe ?	4_2_0	EXIST::FUNCTION:
+CRYPTO_BUFFER_free                      ?	4_2_0	EXIST::FUNCTION:
+CRYPTO_BUFFER_up_ref                    ?	4_2_0	EXIST::FUNCTION:
+CRYPTO_BUFFER_data                      ?	4_2_0	EXIST::FUNCTION:
+CRYPTO_BUFFER_len                       ?	4_2_0	EXIST::FUNCTION:

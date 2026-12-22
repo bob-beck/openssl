@@ -42,6 +42,8 @@ BIO_lookup_type                         datatype
 CRYPTO_malloc_fn                        datatype
 CRYPTO_realloc_fn                       datatype
 CRYPTO_free_fn                          datatype
+CRYPTO_BUFFER                           datatype
+CRYPTO_BUFFER_POOL                      datatype
 CRYPTO_EX_dup                           datatype
 CRYPTO_EX_free                          datatype
 CRYPTO_EX_new                           datatype

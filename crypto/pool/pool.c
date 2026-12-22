@@ -12,9 +12,10 @@
 #include <string.h>
 
 #include <openssl/crypto.h>
+#include <openssl/err.h>
+#include <openssl/pool.h>
 #include <openssl/rand.h>
 
-#include "internal/pool.h"
 #include "crypto/siphash.h"
 
 #include "pool-internal.h"
@@ -258,6 +259,10 @@ err:
 CRYPTO_BUFFER *CRYPTO_BUFFER_new(const uint8_t *data, size_t len,
     CRYPTO_BUFFER_POOL *pool)
 {
+    if (data == NULL && len != 0) {
+        ERR_raise(ERR_LIB_CRYPTO, ERR_R_PASSED_NULL_PARAMETER);
+        return NULL;
+    }
     return crypto_buffer_new(data, len, /*data_is_static=*/0, pool);
 }
 
@@ -266,6 +271,10 @@ CRYPTO_BUFFER *CRYPTO_BUFFER_alloc(uint8_t **out_data, size_t len)
     uint8_t *data = NULL;
     CRYPTO_BUFFER *buf, *ret = NULL;
 
+    if (out_data == NULL) {
+        ERR_raise(ERR_LIB_CRYPTO, ERR_R_PASSED_NULL_PARAMETER);
+        return NULL;
+    }
     if ((buf = OPENSSL_zalloc(sizeof(CRYPTO_BUFFER))) == NULL)
         goto err;
 
@@ -291,6 +300,10 @@ err:
 CRYPTO_BUFFER *CRYPTO_BUFFER_new_from_static_data_unsafe(
     const uint8_t *data, size_t len, CRYPTO_BUFFER_POOL *pool)
 {
+    if (data == NULL && len != 0) {
+        ERR_raise(ERR_LIB_CRYPTO, ERR_R_PASSED_NULL_PARAMETER);
+        return NULL;
+    }
     return crypto_buffer_new(data, len, /*data_is_static=*/1, pool);
 }
 
@@ -350,6 +363,11 @@ void CRYPTO_BUFFER_free(CRYPTO_BUFFER *buf)
 int CRYPTO_BUFFER_up_ref(CRYPTO_BUFFER *buf)
 {
     int ref;
+
+    if (buf == NULL) {
+        ERR_raise(ERR_LIB_CRYPTO, ERR_R_PASSED_NULL_PARAMETER);
+        return 0;
+    }
     /*
      * This is safe in the case that buf->pool is NULL because it's just
      * standard reference counting in that case.

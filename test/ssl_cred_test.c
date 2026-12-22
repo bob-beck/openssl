@@ -15,11 +15,11 @@
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
+#include <openssl/pool.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 
 #include "internal/nelem.h"
-#include "internal/pool.h"
 #include "../ssl/ssl_local.h"
 #include "helpers/ssltestlib.h"
 #include "internal/ssl_unwrap.h"

@@ -23,6 +23,7 @@
 #include <openssl/comp.h>
 #include <openssl/dsa.h>
 #include <openssl/err.h>
+#include <openssl/pool.h>
 #include <openssl/ssl.h>
 #include <openssl/async.h>
 #include <openssl/symhacks.h>
@@ -31,7 +32,6 @@
 #include "internal/statem.h"
 #include "internal/packet.h"
 #include "internal/dane.h"
-#include "internal/pool.h"
 #include "internal/refcount.h"
 #include "internal/tlssigalgs.h"
 #include "internal/tsan_assist.h"
