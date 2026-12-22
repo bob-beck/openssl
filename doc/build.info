@@ -2277,6 +2277,10 @@ DEPEND[html/man3/SSL_CONF_cmd_argv.html]=man3/SSL_CONF_cmd_argv.pod
 GENERATE[html/man3/SSL_CONF_cmd_argv.html]=man3/SSL_CONF_cmd_argv.pod
 DEPEND[man/man3/SSL_CONF_cmd_argv.3]=man3/SSL_CONF_cmd_argv.pod
 GENERATE[man/man3/SSL_CONF_cmd_argv.3]=man3/SSL_CONF_cmd_argv.pod
+DEPEND[html/man3/SSL_CREDENTIAL_new_x509.html]=man3/SSL_CREDENTIAL_new_x509.pod
+GENERATE[html/man3/SSL_CREDENTIAL_new_x509.html]=man3/SSL_CREDENTIAL_new_x509.pod
+DEPEND[man/man3/SSL_CREDENTIAL_new_x509.3]=man3/SSL_CREDENTIAL_new_x509.pod
+GENERATE[man/man3/SSL_CREDENTIAL_new_x509.3]=man3/SSL_CREDENTIAL_new_x509.pod
 DEPEND[html/man3/SSL_CTX_add1_chain_cert.html]=man3/SSL_CTX_add1_chain_cert.pod
 GENERATE[html/man3/SSL_CTX_add1_chain_cert.html]=man3/SSL_CTX_add1_chain_cert.pod
 DEPEND[man/man3/SSL_CTX_add1_chain_cert.3]=man3/SSL_CTX_add1_chain_cert.pod
@@ -3723,6 +3727,7 @@ html/man3/SSL_CONF_CTX_set_flags.html \
 html/man3/SSL_CONF_CTX_set_ssl_ctx.html \
 html/man3/SSL_CONF_cmd.html \
 html/man3/SSL_CONF_cmd_argv.html \
+html/man3/SSL_CREDENTIAL_new_x509.html \
 html/man3/SSL_CTX_add1_chain_cert.html \
 html/man3/SSL_CTX_add1_credential.html \
 html/man3/SSL_CTX_add_extra_chain_cert.html \
@@ -4421,6 +4426,7 @@ man/man3/SSL_CONF_CTX_set_flags.3 \
 man/man3/SSL_CONF_CTX_set_ssl_ctx.3 \
 man/man3/SSL_CONF_cmd.3 \
 man/man3/SSL_CONF_cmd_argv.3 \
+man/man3/SSL_CREDENTIAL_new_x509.3 \
 man/man3/SSL_CTX_add1_chain_cert.3 \
 man/man3/SSL_CTX_add1_credential.3 \
 man/man3/SSL_CTX_add_extra_chain_cert.3 \

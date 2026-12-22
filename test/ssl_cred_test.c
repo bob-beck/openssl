@@ -18,6 +18,7 @@
 #include <openssl/pool.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
+#include <openssl/x509v3.h>
 
 #include "internal/nelem.h"
 #include "../ssl/ssl_local.h"
@@ -358,6 +359,168 @@ static int make_cert_and_key(X509 **out_cert, EVP_PKEY **out_key)
 err:
     X509_NAME_free(name);
     X509_free(x);
+    EVP_PKEY_free(key);
+    return ret;
+}
+
+/* The DER encoding of cert in a buffer. */
+static CRYPTO_BUFFER *cert_to_buffer(X509 *cert)
+{
+    CRYPTO_BUFFER *buf = NULL;
+    unsigned char *der = NULL;
+    int der_len;
+
+    if (TEST_int_gt(der_len = i2d_X509(cert, &der), 0))
+        buf = CRYPTO_BUFFER_new(der, (size_t)der_len, NULL);
+    OPENSSL_free(der);
+    return buf;
+}
+
+/* Build a credential with the public setters, setting either half first. */
+static int test_new_x509(int idx)
+{
+    SSL_CREDENTIAL *cred = NULL;
+    X509 *cert = NULL, *other_cert = NULL;
+    EVP_PKEY *key = NULL, *other_key = NULL;
+    CRYPTO_BUFFER *certs[2] = { NULL, NULL }, *other = NULL, *bad = NULL;
+    CRYPTO_BUFFER *trailing = NULL, *empty = NULL;
+    uint8_t *trailing_data;
+    CRYPTO_BUFFER *null_cert[1] = { NULL };
+    int ret = 0;
+
+#if defined(OPENSSL_NO_EC)
+    return TEST_skip("EC is disabled");
+#endif /* defined(OPENSSL_NO_EC) */
+
+    if (!TEST_true(make_cert_and_key(&cert, &key))
+        || !TEST_true(make_cert_and_key(&other_cert, &other_key))
+        || !TEST_ptr(certs[0] = cert_to_buffer(cert))
+        || !TEST_ptr(certs[1] = cert_to_buffer(other_cert))
+        || !TEST_ptr(other = cert_to_buffer(other_cert))
+        || !TEST_ptr(bad = CRYPTO_BUFFER_new(cert_der1, sizeof(cert_der1),
+                         NULL))
+        || !TEST_ptr(trailing = CRYPTO_BUFFER_alloc(&trailing_data,
+                         CRYPTO_BUFFER_len(certs[0]) + 1))
+        || !TEST_ptr(empty = CRYPTO_BUFFER_new(NULL, 0, NULL)))
+        goto err;
+    memcpy(trailing_data, CRYPTO_BUFFER_data(certs[0]),
+        CRYPTO_BUFFER_len(certs[0]));
+    trailing_data[CRYPTO_BUFFER_len(certs[0])] = 0;
+    if (!TEST_ptr(cred = SSL_CREDENTIAL_new_x509())
+        || !TEST_int_eq(cred->must_match_issuer, 0))
+        goto err;
+
+    if (!TEST_false(SSL_CREDENTIAL_set1_private_key(cred, NULL))
+        || !TEST_false(SSL_CREDENTIAL_set1_cert_chain(cred, NULL, 1))
+        || !TEST_false(SSL_CREDENTIAL_set1_cert_chain(cred, certs, 0))
+        || !TEST_false(SSL_CREDENTIAL_set1_cert_chain(cred, null_cert, 1))
+        || !TEST_false(SSL_CREDENTIAL_set1_cert_chain(cred, &bad, 1))
+        || !TEST_false(SSL_CREDENTIAL_set1_cert_chain(cred, &trailing, 1))
+        || !TEST_false(SSL_CREDENTIAL_set1_cert_chain(cred, &empty, 1))
+        || !TEST_ptr_null(cred->chain))
+        goto err;
+
+    /* The half set second must match the first, which is kept if not. */
+    if (idx == 0) {
+        if (!TEST_true(SSL_CREDENTIAL_set1_cert_chain(cred, certs, 2))
+            || !TEST_false(SSL_CREDENTIAL_set1_private_key(cred, other_key))
+            || !TEST_ptr_null(cred->pkey)
+            || !TEST_true(SSL_CREDENTIAL_set1_private_key(cred, key)))
+            goto err;
+    } else {
+        if (!TEST_true(SSL_CREDENTIAL_set1_private_key(cred, key))
+            || !TEST_false(SSL_CREDENTIAL_set1_cert_chain(cred, &other, 1))
+            || !TEST_ptr_null(cred->chain)
+            || !TEST_true(SSL_CREDENTIAL_set1_cert_chain(cred, certs, 2)))
+            goto err;
+    }
+    ERR_clear_error();
+
+    if (!TEST_ptr_eq(cred->pkey, key)
+        || !TEST_int_eq(sk_CRYPTO_BUFFER_num(cred->chain), 2)
+        || !TEST_ptr_eq(sk_CRYPTO_BUFFER_value(cred->chain, 0), certs[0])
+        || !TEST_ptr_eq(sk_CRYPTO_BUFFER_value(cred->chain, 1), certs[1]))
+        goto err;
+
+    ret = 1;
+err:
+    SSL_CREDENTIAL_free(cred);
+    CRYPTO_BUFFER_free(certs[0]);
+    CRYPTO_BUFFER_free(certs[1]);
+    CRYPTO_BUFFER_free(other);
+    CRYPTO_BUFFER_free(bad);
+    CRYPTO_BUFFER_free(trailing);
+    CRYPTO_BUFFER_free(empty);
+    X509_free(cert);
+    X509_free(other_cert);
+    EVP_PKEY_free(key);
+    EVP_PKEY_free(other_key);
+    return ret;
+}
+
+static int test_set1_certificate_properties(void)
+{
+    SSL_CREDENTIAL *cred = NULL;
+    CRYPTO_BUFFER *props = NULL, *malformed = NULL;
+    int ret = 0;
+
+    if (!TEST_ptr(cred = SSL_CREDENTIAL_new_x509())
+        || !TEST_ptr(props = CRYPTO_BUFFER_new(cpl_tai, sizeof(cpl_tai), NULL))
+        || !TEST_ptr(malformed = CRYPTO_BUFFER_new(cpl_tai,
+                         sizeof(cpl_tai) - 1, NULL)))
+        goto err;
+
+    if (!TEST_false(SSL_CREDENTIAL_set1_certificate_properties(cred, NULL))
+        || !TEST_false(SSL_CREDENTIAL_set1_certificate_properties(cred,
+            malformed)))
+        goto err;
+    ERR_clear_error();
+
+    if (!TEST_true(SSL_CREDENTIAL_set1_certificate_properties(cred, props))
+        || !TEST_mem_eq(cred->trust_anchor_id, cred->trust_anchor_id_len,
+            tai_id, sizeof(tai_id))
+        || !TEST_int_eq(cred->must_match_issuer, 0))
+        goto err;
+
+    ret = 1;
+err:
+    SSL_CREDENTIAL_free(cred);
+    CRYPTO_BUFFER_free(props);
+    CRYPTO_BUFFER_free(malformed);
+    return ret;
+}
+
+/* An EC leaf whose key usage does not allow signatures is rejected. */
+static int test_new_x509_key_usage(void)
+{
+    SSL_CREDENTIAL *cred = NULL;
+    X509 *cert = NULL;
+    X509_EXTENSION *ext = NULL;
+    EVP_PKEY *key = NULL;
+    CRYPTO_BUFFER *cert_buf = NULL;
+    int ret = 0;
+
+#if defined(OPENSSL_NO_EC)
+    return TEST_skip("EC is disabled");
+#endif /* defined(OPENSSL_NO_EC) */
+
+    if (!TEST_true(make_cert_and_key(&cert, &key))
+        || !TEST_ptr(ext = X509V3_EXT_conf_nid(NULL, NULL, NID_key_usage,
+                         "keyAgreement"))
+        || !TEST_true(X509_add_ext(cert, ext, -1))
+        || !TEST_int_gt(X509_sign(cert, key, EVP_sha256()), 0)
+        || !TEST_ptr(cert_buf = cert_to_buffer(cert))
+        || !TEST_ptr(cred = SSL_CREDENTIAL_new_x509())
+        || !TEST_false(SSL_CREDENTIAL_set1_cert_chain(cred, &cert_buf, 1)))
+        goto err;
+    ERR_clear_error();
+
+    ret = 1;
+err:
+    SSL_CREDENTIAL_free(cred);
+    CRYPTO_BUFFER_free(cert_buf);
+    X509_EXTENSION_free(ext);
+    X509_free(cert);
     EVP_PKEY_free(key);
     return ret;
 }
@@ -1297,6 +1460,79 @@ err:
     return ret;
 }
 
+/*
+ * A server sends a credential built with the public setters, which holds its
+ * own references to everything set on it.
+ */
+static int test_new_x509_handshake(void)
+{
+    static const uint8_t requested[] = { 0x04, 0x81, 0xfd, 0x59, 0x01 };
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    SSL_CREDENTIAL *cred = NULL;
+    X509 *cert = NULL, *default_cert = NULL, *peer;
+    EVP_PKEY *key = NULL, *default_key = NULL;
+    CRYPTO_BUFFER *cert_buf = NULL, *props = NULL;
+    int ret = 0;
+
+#if defined(OPENSSL_NO_EC) || defined(OPENSSL_NO_TLS1_3)
+    return TEST_skip("EC or TLS 1.3 is disabled");
+#endif /* defined(OPENSSL_NO_EC) || defined(OPENSSL_NO_TLS1_3) */
+
+    if (!TEST_true(make_cert_and_key(&cert, &key))
+        || !TEST_true(make_cert_and_key(&default_cert, &default_key))
+        || !TEST_ptr(cert_buf = cert_to_buffer(cert))
+        || !TEST_ptr(props = CRYPTO_BUFFER_new(cpl_tai, sizeof(cpl_tai), NULL))
+        || !TEST_ptr(cred = SSL_CREDENTIAL_new_x509())
+        || !TEST_true(SSL_CREDENTIAL_set1_cert_chain(cred, &cert_buf, 1))
+        || !TEST_true(SSL_CREDENTIAL_set1_private_key(cred, key))
+        || !TEST_true(SSL_CREDENTIAL_set1_certificate_properties(cred, props)))
+        goto err;
+
+    if (!TEST_ptr(sctx = SSL_CTX_new_ex(NULL, NULL, TLS_server_method()))
+        || !TEST_ptr(cctx = SSL_CTX_new_ex(NULL, NULL, TLS_client_method()))
+        || !TEST_true(SSL_CTX_set_min_proto_version(cctx, TLS1_3_VERSION))
+        || !TEST_true(SSL_CTX_use_certificate(sctx, default_cert))
+        || !TEST_true(SSL_CTX_use_PrivateKey(sctx, default_key))
+        || !TEST_true(SSL_CTX_set1_requested_trust_anchors(cctx, requested,
+            sizeof(requested)))
+        || !TEST_true(SSL_CTX_add1_credential(sctx, cred)))
+        goto err;
+
+    CRYPTO_BUFFER_free(cert_buf);
+    cert_buf = NULL;
+    CRYPTO_BUFFER_free(props);
+    props = NULL;
+    EVP_PKEY_free(key);
+    key = NULL;
+    SSL_CREDENTIAL_free(cred);
+    cred = NULL;
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl, NULL,
+            NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_ptr(peer = SSL_get0_peer_certificate(clientssl))
+        || !TEST_int_eq(X509_cmp(peer, cert), 0)
+        || !TEST_int_eq(SSL_peer_matched_trust_anchor(clientssl), 1))
+        goto err;
+
+    ret = 1;
+err:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    SSL_CREDENTIAL_free(cred);
+    CRYPTO_BUFFER_free(cert_buf);
+    CRYPTO_BUFFER_free(props);
+    X509_free(cert);
+    X509_free(default_cert);
+    EVP_PKEY_free(key);
+    EVP_PKEY_free(default_key);
+    return ret;
+}
+
 static int accept_any_cert(ossl_unused int ok, ossl_unused X509_STORE_CTX *ctx)
 {
     return 1;
@@ -1950,6 +2186,10 @@ int setup_tests(void)
     ADD_TEST(test_ctx_credentials);
     ADD_TEST(test_ssl_credentials);
     ADD_ALL_TESTS(test_certificate_properties, OSSL_NELEM(cpl_tests));
+    ADD_ALL_TESTS(test_new_x509, 2);
+    ADD_TEST(test_new_x509_key_usage);
+    ADD_TEST(test_new_x509_handshake);
+    ADD_TEST(test_set1_certificate_properties);
     ADD_TEST(test_parse_bundled_key);
     ADD_TEST(test_parse_separate_key);
     ADD_TEST(test_parse_no_trust_anchor);

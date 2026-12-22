@@ -7,6 +7,7 @@
  * https://www.openssl.org/source/license.html
  */
 
+#include <limits.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -18,6 +19,7 @@
 #include <openssl/posix_time.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
+#include <openssl/x509v3.h>
 
 #include "crypto/ctype.h"
 #include "crypto/x509.h"
@@ -291,6 +293,117 @@ int ossl_ssl_credential_matches_request(const SSL_CREDENTIAL *cred,
     }
 
     return 0;
+}
+
+SSL_CREDENTIAL *SSL_CREDENTIAL_new_x509(void)
+{
+    return ossl_ssl_credential_new(SSL_CREDENTIAL_TYPE_X509);
+}
+
+/*
+ * Check that leaf parses and has a public key that can sign, matching key if
+ * key is not NULL.
+ */
+static int check_leaf(const CRYPTO_BUFFER *leaf, const EVP_PKEY *key)
+{
+    const unsigned char *der = CRYPTO_BUFFER_data(leaf);
+    const unsigned char *end;
+    size_t len = CRYPTO_BUFFER_len(leaf);
+    X509 *cert;
+    const EVP_PKEY *pubkey;
+    ASN1_BIT_STRING *usage = NULL;
+    int crit, ret = 0;
+
+    if (len == 0 || len > LONG_MAX) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_INVALID_ARGUMENT);
+        return 0;
+    }
+    end = der + len;
+    /* If the leaf does not parse, d2i_X509() queues the reason. */
+    if ((cert = d2i_X509(NULL, &der, (long)len)) == NULL)
+        return 0;
+    if (der != end) {
+        ERR_raise(ERR_LIB_SSL, SSL_R_LENGTH_MISMATCH);
+        goto err;
+    }
+    if ((pubkey = X509_get0_pubkey(cert)) == NULL) {
+        ERR_raise(ERR_LIB_SSL, SSL_R_UNKNOWN_CERTIFICATE_TYPE);
+        goto err;
+    }
+    /* An EC certificate may be for ECDH only: bit 0 is digitalSignature. */
+    if (EVP_PKEY_is_a(pubkey, "EC")) {
+        usage = X509_get_ext_d2i(cert, NID_key_usage, &crit, NULL);
+        if (usage == NULL ? crit != -1 : !ASN1_BIT_STRING_get_bit(usage, 0)) {
+            ERR_raise(ERR_LIB_SSL, SSL_R_UNKNOWN_CERTIFICATE_TYPE);
+            goto err;
+        }
+    }
+    ret = key == NULL || X509_check_private_key(cert, key);
+err:
+    ASN1_BIT_STRING_free(usage);
+    X509_free(cert);
+    return ret;
+}
+
+int SSL_CREDENTIAL_set1_private_key(SSL_CREDENTIAL *cred, const EVP_PKEY *key)
+{
+    if (cred == NULL || key == NULL) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_NULL_PARAMETER);
+        return 0;
+    }
+    if (cred->chain != NULL
+        && !check_leaf(sk_CRYPTO_BUFFER_value(cred->chain, 0), key))
+        return 0;
+    /* The reference count is the only state of key changed. */
+    return ossl_ssl_credential_set1_private_key(cred, (EVP_PKEY *)key);
+}
+
+int SSL_CREDENTIAL_set1_cert_chain(SSL_CREDENTIAL *cred,
+    CRYPTO_BUFFER *const *certs, size_t cert_count)
+{
+    STACK_OF(CRYPTO_BUFFER) *chain;
+    size_t i;
+    int ret = 0;
+
+    if (cred == NULL || certs == NULL) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_NULL_PARAMETER);
+        return 0;
+    }
+    if (cert_count == 0 || cert_count > INT_MAX) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_INVALID_ARGUMENT);
+        return 0;
+    }
+    for (i = 0; i < cert_count; i++) {
+        if (certs[i] == NULL) {
+            ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_NULL_PARAMETER);
+            return 0;
+        }
+    }
+    if (!check_leaf(certs[0], cred->pkey))
+        return 0;
+
+    if ((chain = sk_CRYPTO_BUFFER_new_reserve(NULL, (int)cert_count)) == NULL)
+        return 0;
+    for (i = 0; i < cert_count; i++)
+        if (sk_CRYPTO_BUFFER_push(chain, certs[i]) <= 0)
+            goto err;
+    ret = ossl_ssl_credential_set1_cert_chain(cred, chain);
+err:
+    /* chain borrows the caller's references. */
+    sk_CRYPTO_BUFFER_free(chain);
+    return ret;
+}
+
+int SSL_CREDENTIAL_set1_certificate_properties(SSL_CREDENTIAL *cred,
+    const CRYPTO_BUFFER *cert_property_list)
+{
+    if (cred == NULL || cert_property_list == NULL) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_NULL_PARAMETER);
+        return 0;
+    }
+    return ossl_ssl_credential_set1_certificate_properties(cred,
+        CRYPTO_BUFFER_data(cert_property_list),
+        CRYPTO_BUFFER_len(cert_property_list));
 }
 
 int SSL_CREDENTIAL_up_ref(SSL_CREDENTIAL *cred)

@@ -2946,6 +2946,34 @@ int SSL_set_quic_tls_early_data_enabled(SSL *s, int enabled);
 /* clang-format on */
 
 /**
+ * @brief Create an empty X.509 credential.
+ * @see SSL_CREDENTIAL_new_x509(3)
+ */
+SSL_CREDENTIAL *SSL_CREDENTIAL_new_x509(void);
+
+/**
+ * @brief Set a credential's private key.
+ * @see SSL_CREDENTIAL_set1_private_key(3)
+ */
+__owur int SSL_CREDENTIAL_set1_private_key(SSL_CREDENTIAL *cred,
+    const EVP_PKEY *key);
+
+/**
+ * @brief Set a credential's certificate chain, leaf first.
+ * @see SSL_CREDENTIAL_set1_cert_chain(3)
+ */
+__owur int SSL_CREDENTIAL_set1_cert_chain(SSL_CREDENTIAL *cred,
+    CRYPTO_BUFFER *const *certs, size_t cert_count);
+
+/**
+ * @brief Set a credential's properties from an encoded
+ * CertificatePropertyList.
+ * @see SSL_CREDENTIAL_set1_certificate_properties(3)
+ */
+__owur int SSL_CREDENTIAL_set1_certificate_properties(SSL_CREDENTIAL *cred,
+    const CRYPTO_BUFFER *cert_property_list);
+
+/**
  * @brief Release a reference to a credential.
  * @see SSL_CREDENTIAL_free(3), SSL_CTX_add1_credential(3)
  */
