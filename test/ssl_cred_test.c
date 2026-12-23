@@ -1863,6 +1863,27 @@ static int test_sni_credentials(void)
         || !TEST_int_eq(mapped_count(ctx, "c.example.org"), 1))
         goto err;
 
+    /*
+     * With SSL_OP_SNI_SUFFIX_EXCLUDES_NAME a subtree does not match the name
+     * after its dot, which a subtree over a shorter name can still match.
+     */
+    if (!TEST_true(map_host(ctx, ".d.e.example.org", one))
+        || !TEST_int_eq(mapped_count(ctx, "d.e.example.org"), 1))
+        goto err;
+    SSL_CTX_set_options(ctx, SSL_OP_SNI_SUFFIX_EXCLUDES_NAME);
+    if (!TEST_int_eq(mapped_count(ctx, "example.org"), -1)
+        || !TEST_int_eq(mapped_count(ctx, "d.e.example.org"), 2)
+        || !TEST_int_eq(mapped_count(ctx, "c.d.e.example.org"), 1)
+        || !TEST_int_eq(mapped_count(ctx, "a.example.org"), 1)
+        || !TEST_int_eq(mapped_count(ctx, "exact.example.org"), 1)
+        || !TEST_int_eq(host_is_mapped(ctx, ".example.org"), 1))
+        goto err;
+    SSL_CTX_clear_options(ctx, SSL_OP_SNI_SUFFIX_EXCLUDES_NAME);
+    if (!TEST_int_eq(mapped_count(ctx, "example.org"), 2)
+        || !TEST_int_eq(mapped_count(ctx, "d.e.example.org"), 1)
+        || !TEST_true(unmap_host(ctx, ".d.e.example.org")))
+        goto err;
+
     /* Only a value's own mapping counts, not a wildcard that matches it. */
     if (!TEST_int_eq(host_is_mapped(ctx, "exact.EXAMPLE.org"), 1)
         || !TEST_int_eq(host_is_mapped(ctx, "*.example.org"), 1)

@@ -685,7 +685,8 @@ void ossl_ssl_ctx_free_sni_credentials(SSL_CTX *ctx)
 
 /*
  * Find the wildcard entry matching key, an exact value.  The entry over the
- * longest suffix wins, and for the same suffix "*." wins over ".".  The
+ * longest suffix wins, and for the same suffix "*." wins over ".".  With
+ * SSL_OP_SNI_SUFFIX_EXCLUDES_NAME, "." does not match the whole of key.  The
  * caller holds the lock.
  */
 static SNI_ENTRY *sni_find_wildcard(SSL_CTX *ctx, const SNI_ENTRY *key)
@@ -694,6 +695,8 @@ static SNI_ENTRY *sni_find_wildcard(SSL_CTX *ctx, const SNI_ENTRY *key)
     const uint8_t *name = key->value, *dot;
     size_t len = key->value_len, off = 0, first = 0;
     SNI_ENTRY wild = *key, *found;
+    int exclude_name
+        = (ctx->options & SSL_OP_SNI_SUFFIX_EXCLUDES_NAME) != 0;
 
     wild.value = buf;
     if ((dot = memchr(name, '.', len)) != NULL)
@@ -711,13 +714,15 @@ static SNI_ENTRY *sni_find_wildcard(SSL_CTX *ctx, const SNI_ENTRY *key)
                 return found;
         }
         if (ctx->sni_subtree_wildcard_count > 0) {
-            buf[0] = '.';
-            memcpy(buf + 1, name + off, len - off);
-            wild.value_len = 1 + len - off;
-            found = ossl_rbt_find(&sni_entry_type, &ctx->sni_credentials,
-                &wild);
-            if (found != NULL)
-                return found;
+            if (off > 0 || !exclude_name) {
+                buf[0] = '.';
+                memcpy(buf + 1, name + off, len - off);
+                wild.value_len = 1 + len - off;
+                found = ossl_rbt_find(&sni_entry_type, &ctx->sni_credentials,
+                    &wild);
+                if (found != NULL)
+                    return found;
+            }
         } else if (off >= first) {
             return NULL;
         }
