@@ -320,6 +320,10 @@ DEPEND[man/man1/openssl-ts.1]=man1/openssl-ts.pod
 GENERATE[man/man1/openssl-ts.1]=man1/openssl-ts.pod
 DEPEND[man1/openssl-ts.pod]{pod}=man1/openssl-ts.pod.in
 GENERATE[man1/openssl-ts.pod]=man1/openssl-ts.pod.in
+DEPEND[html/man1/openssl-turducken.html]=man1/openssl-turducken.pod
+GENERATE[html/man1/openssl-turducken.html]=man1/openssl-turducken.pod
+DEPEND[man/man1/openssl-turducken.1]=man1/openssl-turducken.pod
+GENERATE[man/man1/openssl-turducken.1]=man1/openssl-turducken.pod
 DEPEND[html/man1/openssl-verification-options.html]=man1/openssl-verification-options.pod
 GENERATE[html/man1/openssl-verification-options.html]=man1/openssl-verification-options.pod
 DEPEND[man/man1/openssl-verification-options.1]=man1/openssl-verification-options.pod
@@ -406,6 +410,7 @@ html/man1/openssl-spkac.html \
 html/man1/openssl-srp.html \
 html/man1/openssl-storeutl.html \
 html/man1/openssl-ts.html \
+html/man1/openssl-turducken.html \
 html/man1/openssl-verification-options.html \
 html/man1/openssl-verify.html \
 html/man1/openssl-version.html \
@@ -469,6 +474,7 @@ man/man1/openssl-spkac.1 \
 man/man1/openssl-srp.1 \
 man/man1/openssl-storeutl.1 \
 man/man1/openssl-ts.1 \
+man/man1/openssl-turducken.1 \
 man/man1/openssl-verification-options.1 \
 man/man1/openssl-verify.1 \
 man/man1/openssl-version.1 \
@@ -915,6 +921,10 @@ DEPEND[html/man3/CONF_modules_load_file.html]=man3/CONF_modules_load_file.pod
 GENERATE[html/man3/CONF_modules_load_file.html]=man3/CONF_modules_load_file.pod
 DEPEND[man/man3/CONF_modules_load_file.3]=man3/CONF_modules_load_file.pod
 GENERATE[man/man3/CONF_modules_load_file.3]=man3/CONF_modules_load_file.pod
+DEPEND[html/man3/CRYPTO_BUFFER_new.html]=man3/CRYPTO_BUFFER_new.pod
+GENERATE[html/man3/CRYPTO_BUFFER_new.html]=man3/CRYPTO_BUFFER_new.pod
+DEPEND[man/man3/CRYPTO_BUFFER_new.3]=man3/CRYPTO_BUFFER_new.pod
+GENERATE[man/man3/CRYPTO_BUFFER_new.3]=man3/CRYPTO_BUFFER_new.pod
 DEPEND[html/man3/CRYPTO_THREAD_run_once.html]=man3/CRYPTO_THREAD_run_once.pod
 GENERATE[html/man3/CRYPTO_THREAD_run_once.html]=man3/CRYPTO_THREAD_run_once.pod
 DEPEND[man/man3/CRYPTO_THREAD_run_once.3]=man3/CRYPTO_THREAD_run_once.pod
@@ -2267,6 +2277,10 @@ DEPEND[html/man3/SSL_CONF_cmd_argv.html]=man3/SSL_CONF_cmd_argv.pod
 GENERATE[html/man3/SSL_CONF_cmd_argv.html]=man3/SSL_CONF_cmd_argv.pod
 DEPEND[man/man3/SSL_CONF_cmd_argv.3]=man3/SSL_CONF_cmd_argv.pod
 GENERATE[man/man3/SSL_CONF_cmd_argv.3]=man3/SSL_CONF_cmd_argv.pod
+DEPEND[html/man3/SSL_CREDENTIAL_new_x509.html]=man3/SSL_CREDENTIAL_new_x509.pod
+GENERATE[html/man3/SSL_CREDENTIAL_new_x509.html]=man3/SSL_CREDENTIAL_new_x509.pod
+DEPEND[man/man3/SSL_CREDENTIAL_new_x509.3]=man3/SSL_CREDENTIAL_new_x509.pod
+GENERATE[man/man3/SSL_CREDENTIAL_new_x509.3]=man3/SSL_CREDENTIAL_new_x509.pod
 DEPEND[html/man3/SSL_CTX_add1_chain_cert.html]=man3/SSL_CTX_add1_chain_cert.pod
 GENERATE[html/man3/SSL_CTX_add1_chain_cert.html]=man3/SSL_CTX_add1_chain_cert.pod
 DEPEND[man/man3/SSL_CTX_add1_chain_cert.3]=man3/SSL_CTX_add1_chain_cert.pod
@@ -2323,6 +2337,10 @@ DEPEND[html/man3/SSL_CTX_load_verify_locations.html]=man3/SSL_CTX_load_verify_lo
 GENERATE[html/man3/SSL_CTX_load_verify_locations.html]=man3/SSL_CTX_load_verify_locations.pod
 DEPEND[man/man3/SSL_CTX_load_verify_locations.3]=man3/SSL_CTX_load_verify_locations.pod
 GENERATE[man/man3/SSL_CTX_load_verify_locations.3]=man3/SSL_CTX_load_verify_locations.pod
+DEPEND[html/man3/SSL_CTX_map_sni_to_credentials.html]=man3/SSL_CTX_map_sni_to_credentials.pod
+GENERATE[html/man3/SSL_CTX_map_sni_to_credentials.html]=man3/SSL_CTX_map_sni_to_credentials.pod
+DEPEND[man/man3/SSL_CTX_map_sni_to_credentials.3]=man3/SSL_CTX_map_sni_to_credentials.pod
+GENERATE[man/man3/SSL_CTX_map_sni_to_credentials.3]=man3/SSL_CTX_map_sni_to_credentials.pod
 DEPEND[html/man3/SSL_CTX_new.html]=man3/SSL_CTX_new.pod
 GENERATE[html/man3/SSL_CTX_new.html]=man3/SSL_CTX_new.pod
 DEPEND[man/man3/SSL_CTX_new.3]=man3/SSL_CTX_new.pod
@@ -3370,6 +3388,7 @@ html/man3/CMS_verify_receipt.html \
 html/man3/COMP_CTX_new.html \
 html/man3/CONF_modules_free.html \
 html/man3/CONF_modules_load_file.html \
+html/man3/CRYPTO_BUFFER_new.html \
 html/man3/CRYPTO_THREAD_run_once.html \
 html/man3/CRYPTO_get_ex_new_index.html \
 html/man3/CRYPTO_memcmp.html \
@@ -3708,6 +3727,7 @@ html/man3/SSL_CONF_CTX_set_flags.html \
 html/man3/SSL_CONF_CTX_set_ssl_ctx.html \
 html/man3/SSL_CONF_cmd.html \
 html/man3/SSL_CONF_cmd_argv.html \
+html/man3/SSL_CREDENTIAL_new_x509.html \
 html/man3/SSL_CTX_add1_chain_cert.html \
 html/man3/SSL_CTX_add1_credential.html \
 html/man3/SSL_CTX_add_extra_chain_cert.html \
@@ -3722,6 +3742,7 @@ html/man3/SSL_CTX_get0_proof_params.html \
 html/man3/SSL_CTX_get_verify_mode.html \
 html/man3/SSL_CTX_has_client_custom_ext.html \
 html/man3/SSL_CTX_load_verify_locations.html \
+html/man3/SSL_CTX_map_sni_to_credentials.html \
 html/man3/SSL_CTX_new.html \
 html/man3/SSL_CTX_sess_number.html \
 html/man3/SSL_CTX_sess_set_cache_size.html \
@@ -4066,6 +4087,7 @@ man/man3/CMS_verify_receipt.3 \
 man/man3/COMP_CTX_new.3 \
 man/man3/CONF_modules_free.3 \
 man/man3/CONF_modules_load_file.3 \
+man/man3/CRYPTO_BUFFER_new.3 \
 man/man3/CRYPTO_THREAD_run_once.3 \
 man/man3/CRYPTO_get_ex_new_index.3 \
 man/man3/CRYPTO_memcmp.3 \
@@ -4404,6 +4426,7 @@ man/man3/SSL_CONF_CTX_set_flags.3 \
 man/man3/SSL_CONF_CTX_set_ssl_ctx.3 \
 man/man3/SSL_CONF_cmd.3 \
 man/man3/SSL_CONF_cmd_argv.3 \
+man/man3/SSL_CREDENTIAL_new_x509.3 \
 man/man3/SSL_CTX_add1_chain_cert.3 \
 man/man3/SSL_CTX_add1_credential.3 \
 man/man3/SSL_CTX_add_extra_chain_cert.3 \
@@ -4418,6 +4441,7 @@ man/man3/SSL_CTX_get0_proof_params.3 \
 man/man3/SSL_CTX_get_verify_mode.3 \
 man/man3/SSL_CTX_has_client_custom_ext.3 \
 man/man3/SSL_CTX_load_verify_locations.3 \
+man/man3/SSL_CTX_map_sni_to_credentials.3 \
 man/man3/SSL_CTX_new.3 \
 man/man3/SSL_CTX_sess_number.3 \
 man/man3/SSL_CTX_sess_set_cache_size.3 \

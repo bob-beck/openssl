@@ -458,6 +458,12 @@ typedef int (*SSL_async_callback_fn)(SSL *s, void *arg);
 #define SSL_OP_GREASE SSL_OP_BIT(41)
 
 /*
+ * SSL_CTX only: an SNI value ".name" mapped to credentials matches the names
+ * below name, and not name itself.
+ */
+#define SSL_OP_SNI_SUFFIX_EXCLUDES_NAME SSL_OP_BIT(42)
+
+/*
  * Option "collections."
  */
 #define SSL_OP_NO_SSL_MASK                                 \
@@ -2946,6 +2952,34 @@ int SSL_set_quic_tls_early_data_enabled(SSL *s, int enabled);
 /* clang-format on */
 
 /**
+ * @brief Create an empty X.509 credential.
+ * @see SSL_CREDENTIAL_new_x509(3)
+ */
+SSL_CREDENTIAL *SSL_CREDENTIAL_new_x509(void);
+
+/**
+ * @brief Set a credential's private key.
+ * @see SSL_CREDENTIAL_set1_private_key(3)
+ */
+__owur int SSL_CREDENTIAL_set1_private_key(SSL_CREDENTIAL *cred,
+    const EVP_PKEY *key);
+
+/**
+ * @brief Set a credential's certificate chain, leaf first.
+ * @see SSL_CREDENTIAL_set1_cert_chain(3)
+ */
+__owur int SSL_CREDENTIAL_set1_cert_chain(SSL_CREDENTIAL *cred,
+    CRYPTO_BUFFER *const *certs, size_t cert_count);
+
+/**
+ * @brief Set a credential's properties from an encoded
+ * CertificatePropertyList.
+ * @see SSL_CREDENTIAL_set1_certificate_properties(3)
+ */
+__owur int SSL_CREDENTIAL_set1_certificate_properties(SSL_CREDENTIAL *cred,
+    const CRYPTO_BUFFER *cert_property_list);
+
+/**
  * @brief Release a reference to a credential.
  * @see SSL_CREDENTIAL_free(3), SSL_CTX_add1_credential(3)
  */
@@ -2989,6 +3023,44 @@ __owur int SSL_CTX_add1_credential(SSL_CTX *ctx, const SSL_CREDENTIAL *cred);
  * @see SSL_add1_credential(3), SSL_CTX_add1_credential(3)
  */
 __owur int SSL_add1_credential(SSL *ssl, const SSL_CREDENTIAL *cred);
+
+/**
+ * @brief Map an SNI value to a new list of credentials.
+ * @see SSL_CTX_map_sni_to_credentials(3)
+ */
+__owur int SSL_CTX_map_sni_to_credentials(SSL_CTX *ctx, int name_type,
+    const uint8_t *sni, size_t sni_len,
+    const STACK_OF(SSL_CREDENTIAL) *creds);
+
+/**
+ * @brief Map an SNI value to the credentials another SNI value is mapped to.
+ * @see SSL_CTX_map_sni_to_sni_credentials(3), SSL_CTX_map_sni_to_credentials(3)
+ */
+__owur int SSL_CTX_map_sni_to_sni_credentials(SSL_CTX *ctx, int name_type,
+    const uint8_t *sni, size_t sni_len, int existing_name_type,
+    const uint8_t *existing_sni, size_t existing_sni_len);
+
+/**
+ * @brief Map an already mapped SNI value to a new list of credentials.
+ * @see SSL_CTX_remap_sni_to_credentials(3), SSL_CTX_map_sni_to_credentials(3)
+ */
+__owur int SSL_CTX_remap_sni_to_credentials(SSL_CTX *ctx, int name_type,
+    const uint8_t *sni, size_t sni_len,
+    const STACK_OF(SSL_CREDENTIAL) *creds);
+
+/**
+ * @brief Remove an SNI value's mapping to credentials.
+ * @see SSL_CTX_unmap_sni(3), SSL_CTX_map_sni_to_credentials(3)
+ */
+__owur int SSL_CTX_unmap_sni(SSL_CTX *ctx, int name_type, const uint8_t *sni,
+    size_t sni_len);
+
+/**
+ * @brief Check whether an SNI value itself has a mapping to credentials.
+ * @see SSL_CTX_sni_is_mapped(3), SSL_CTX_map_sni_to_credentials(3)
+ */
+__owur int SSL_CTX_sni_is_mapped(SSL_CTX *ctx, int name_type,
+    const uint8_t *sni, size_t sni_len);
 
 /**
  * @brief Parse PEM certificates carrying certificate property lists into

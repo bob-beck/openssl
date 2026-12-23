@@ -427,6 +427,13 @@ are consistent across HelloRetryRequest replays within the same connection.
 If a HelloRetryRequest asks for a new key share, the second ClientHello omits
 the GREASE key share so that the requested key share is the only entry.
 
+=item SSL_OP_SNI_SUFFIX_EXCLUDES_NAME
+
+If set on an B<SSL_CTX>, a host_name value starting with a dot that is mapped
+to credentials, such as B<.example.com>, matches the names below
+B<example.com> but not B<example.com> itself.  It has no effect when set on
+an B<SSL>.  See L<SSL_CTX_map_sni_to_credentials(3)>.
+
 =back
 
 The following options no longer have any effect but their identifiers are
@@ -616,6 +623,8 @@ added a padding extension (RFC 7685) to the ClientHello to work around a
 bug in certain F5 middleboxes; the fix shipped long ago and the affected
 hardware is long out of support, so nothing should still be running the
 problematic version.
+
+The B<SSL_OP_SNI_SUFFIX_EXCLUDES_NAME> option was added in OpenSSL 4.2.
 
 =head1 COPYRIGHT
 

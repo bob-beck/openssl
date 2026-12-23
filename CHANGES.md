@@ -144,6 +144,13 @@ OpenSSL 4.2
 
    *Iva Marinova*
 
+ * Added `SSL_CREDENTIAL_new_x509()`, `SSL_CREDENTIAL_set1_private_key()`,
+   `SSL_CREDENTIAL_set1_cert_chain()` and
+   `SSL_CREDENTIAL_set1_certificate_properties()` to build an X.509
+   `SSL_CREDENTIAL` from a private key and DER-encoded certificates.
+
+   *Bob Beck*
+
  * Added support for deriving several symmetric keys and IVs from a single
    KDF operation. `EVP_KDF_derive_SKEYs()` performs the derivation and
    `EVP_KDF_CTX_get1_SKEY()` and `EVP_KDF_CTX_get0_IV()` collect the

@@ -14,8 +14,8 @@
 #include <stdint.h>
 
 #include <openssl/lhash.h>
+#include <openssl/pool.h>
 
-#include "internal/pool.h"
 #include "internal/refcount.h"
 
 #if defined(__cplusplus)

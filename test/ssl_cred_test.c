@@ -15,11 +15,12 @@
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
+#include <openssl/pool.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
+#include <openssl/x509v3.h>
 
 #include "internal/nelem.h"
-#include "internal/pool.h"
 #include "../ssl/ssl_local.h"
 #include "helpers/ssltestlib.h"
 #include "internal/ssl_unwrap.h"
@@ -358,6 +359,168 @@ static int make_cert_and_key(X509 **out_cert, EVP_PKEY **out_key)
 err:
     X509_NAME_free(name);
     X509_free(x);
+    EVP_PKEY_free(key);
+    return ret;
+}
+
+/* The DER encoding of cert in a buffer. */
+static CRYPTO_BUFFER *cert_to_buffer(X509 *cert)
+{
+    CRYPTO_BUFFER *buf = NULL;
+    unsigned char *der = NULL;
+    int der_len;
+
+    if (TEST_int_gt(der_len = i2d_X509(cert, &der), 0))
+        buf = CRYPTO_BUFFER_new(der, (size_t)der_len, NULL);
+    OPENSSL_free(der);
+    return buf;
+}
+
+/* Build a credential with the public setters, setting either half first. */
+static int test_new_x509(int idx)
+{
+    SSL_CREDENTIAL *cred = NULL;
+    X509 *cert = NULL, *other_cert = NULL;
+    EVP_PKEY *key = NULL, *other_key = NULL;
+    CRYPTO_BUFFER *certs[2] = { NULL, NULL }, *other = NULL, *bad = NULL;
+    CRYPTO_BUFFER *trailing = NULL, *empty = NULL;
+    uint8_t *trailing_data;
+    CRYPTO_BUFFER *null_cert[1] = { NULL };
+    int ret = 0;
+
+#if defined(OPENSSL_NO_EC)
+    return TEST_skip("EC is disabled");
+#endif /* defined(OPENSSL_NO_EC) */
+
+    if (!TEST_true(make_cert_and_key(&cert, &key))
+        || !TEST_true(make_cert_and_key(&other_cert, &other_key))
+        || !TEST_ptr(certs[0] = cert_to_buffer(cert))
+        || !TEST_ptr(certs[1] = cert_to_buffer(other_cert))
+        || !TEST_ptr(other = cert_to_buffer(other_cert))
+        || !TEST_ptr(bad = CRYPTO_BUFFER_new(cert_der1, sizeof(cert_der1),
+                         NULL))
+        || !TEST_ptr(trailing = CRYPTO_BUFFER_alloc(&trailing_data,
+                         CRYPTO_BUFFER_len(certs[0]) + 1))
+        || !TEST_ptr(empty = CRYPTO_BUFFER_new(NULL, 0, NULL)))
+        goto err;
+    memcpy(trailing_data, CRYPTO_BUFFER_data(certs[0]),
+        CRYPTO_BUFFER_len(certs[0]));
+    trailing_data[CRYPTO_BUFFER_len(certs[0])] = 0;
+    if (!TEST_ptr(cred = SSL_CREDENTIAL_new_x509())
+        || !TEST_int_eq(cred->must_match_issuer, 0))
+        goto err;
+
+    if (!TEST_false(SSL_CREDENTIAL_set1_private_key(cred, NULL))
+        || !TEST_false(SSL_CREDENTIAL_set1_cert_chain(cred, NULL, 1))
+        || !TEST_false(SSL_CREDENTIAL_set1_cert_chain(cred, certs, 0))
+        || !TEST_false(SSL_CREDENTIAL_set1_cert_chain(cred, null_cert, 1))
+        || !TEST_false(SSL_CREDENTIAL_set1_cert_chain(cred, &bad, 1))
+        || !TEST_false(SSL_CREDENTIAL_set1_cert_chain(cred, &trailing, 1))
+        || !TEST_false(SSL_CREDENTIAL_set1_cert_chain(cred, &empty, 1))
+        || !TEST_ptr_null(cred->chain))
+        goto err;
+
+    /* The half set second must match the first, which is kept if not. */
+    if (idx == 0) {
+        if (!TEST_true(SSL_CREDENTIAL_set1_cert_chain(cred, certs, 2))
+            || !TEST_false(SSL_CREDENTIAL_set1_private_key(cred, other_key))
+            || !TEST_ptr_null(cred->pkey)
+            || !TEST_true(SSL_CREDENTIAL_set1_private_key(cred, key)))
+            goto err;
+    } else {
+        if (!TEST_true(SSL_CREDENTIAL_set1_private_key(cred, key))
+            || !TEST_false(SSL_CREDENTIAL_set1_cert_chain(cred, &other, 1))
+            || !TEST_ptr_null(cred->chain)
+            || !TEST_true(SSL_CREDENTIAL_set1_cert_chain(cred, certs, 2)))
+            goto err;
+    }
+    ERR_clear_error();
+
+    if (!TEST_ptr_eq(cred->pkey, key)
+        || !TEST_int_eq(sk_CRYPTO_BUFFER_num(cred->chain), 2)
+        || !TEST_ptr_eq(sk_CRYPTO_BUFFER_value(cred->chain, 0), certs[0])
+        || !TEST_ptr_eq(sk_CRYPTO_BUFFER_value(cred->chain, 1), certs[1]))
+        goto err;
+
+    ret = 1;
+err:
+    SSL_CREDENTIAL_free(cred);
+    CRYPTO_BUFFER_free(certs[0]);
+    CRYPTO_BUFFER_free(certs[1]);
+    CRYPTO_BUFFER_free(other);
+    CRYPTO_BUFFER_free(bad);
+    CRYPTO_BUFFER_free(trailing);
+    CRYPTO_BUFFER_free(empty);
+    X509_free(cert);
+    X509_free(other_cert);
+    EVP_PKEY_free(key);
+    EVP_PKEY_free(other_key);
+    return ret;
+}
+
+static int test_set1_certificate_properties(void)
+{
+    SSL_CREDENTIAL *cred = NULL;
+    CRYPTO_BUFFER *props = NULL, *malformed = NULL;
+    int ret = 0;
+
+    if (!TEST_ptr(cred = SSL_CREDENTIAL_new_x509())
+        || !TEST_ptr(props = CRYPTO_BUFFER_new(cpl_tai, sizeof(cpl_tai), NULL))
+        || !TEST_ptr(malformed = CRYPTO_BUFFER_new(cpl_tai,
+                         sizeof(cpl_tai) - 1, NULL)))
+        goto err;
+
+    if (!TEST_false(SSL_CREDENTIAL_set1_certificate_properties(cred, NULL))
+        || !TEST_false(SSL_CREDENTIAL_set1_certificate_properties(cred,
+            malformed)))
+        goto err;
+    ERR_clear_error();
+
+    if (!TEST_true(SSL_CREDENTIAL_set1_certificate_properties(cred, props))
+        || !TEST_mem_eq(cred->trust_anchor_id, cred->trust_anchor_id_len,
+            tai_id, sizeof(tai_id))
+        || !TEST_int_eq(cred->must_match_issuer, 0))
+        goto err;
+
+    ret = 1;
+err:
+    SSL_CREDENTIAL_free(cred);
+    CRYPTO_BUFFER_free(props);
+    CRYPTO_BUFFER_free(malformed);
+    return ret;
+}
+
+/* An EC leaf whose key usage does not allow signatures is rejected. */
+static int test_new_x509_key_usage(void)
+{
+    SSL_CREDENTIAL *cred = NULL;
+    X509 *cert = NULL;
+    X509_EXTENSION *ext = NULL;
+    EVP_PKEY *key = NULL;
+    CRYPTO_BUFFER *cert_buf = NULL;
+    int ret = 0;
+
+#if defined(OPENSSL_NO_EC)
+    return TEST_skip("EC is disabled");
+#endif /* defined(OPENSSL_NO_EC) */
+
+    if (!TEST_true(make_cert_and_key(&cert, &key))
+        || !TEST_ptr(ext = X509V3_EXT_conf_nid(NULL, NULL, NID_key_usage,
+                         "keyAgreement"))
+        || !TEST_true(X509_add_ext(cert, ext, -1))
+        || !TEST_int_gt(X509_sign(cert, key, EVP_sha256()), 0)
+        || !TEST_ptr(cert_buf = cert_to_buffer(cert))
+        || !TEST_ptr(cred = SSL_CREDENTIAL_new_x509())
+        || !TEST_false(SSL_CREDENTIAL_set1_cert_chain(cred, &cert_buf, 1)))
+        goto err;
+    ERR_clear_error();
+
+    ret = 1;
+err:
+    SSL_CREDENTIAL_free(cred);
+    CRYPTO_BUFFER_free(cert_buf);
+    X509_EXTENSION_free(ext);
+    X509_free(cert);
     EVP_PKEY_free(key);
     return ret;
 }
@@ -1297,6 +1460,79 @@ err:
     return ret;
 }
 
+/*
+ * A server sends a credential built with the public setters, which holds its
+ * own references to everything set on it.
+ */
+static int test_new_x509_handshake(void)
+{
+    static const uint8_t requested[] = { 0x04, 0x81, 0xfd, 0x59, 0x01 };
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    SSL_CREDENTIAL *cred = NULL;
+    X509 *cert = NULL, *default_cert = NULL, *peer;
+    EVP_PKEY *key = NULL, *default_key = NULL;
+    CRYPTO_BUFFER *cert_buf = NULL, *props = NULL;
+    int ret = 0;
+
+#if defined(OPENSSL_NO_EC) || defined(OPENSSL_NO_TLS1_3)
+    return TEST_skip("EC or TLS 1.3 is disabled");
+#endif /* defined(OPENSSL_NO_EC) || defined(OPENSSL_NO_TLS1_3) */
+
+    if (!TEST_true(make_cert_and_key(&cert, &key))
+        || !TEST_true(make_cert_and_key(&default_cert, &default_key))
+        || !TEST_ptr(cert_buf = cert_to_buffer(cert))
+        || !TEST_ptr(props = CRYPTO_BUFFER_new(cpl_tai, sizeof(cpl_tai), NULL))
+        || !TEST_ptr(cred = SSL_CREDENTIAL_new_x509())
+        || !TEST_true(SSL_CREDENTIAL_set1_cert_chain(cred, &cert_buf, 1))
+        || !TEST_true(SSL_CREDENTIAL_set1_private_key(cred, key))
+        || !TEST_true(SSL_CREDENTIAL_set1_certificate_properties(cred, props)))
+        goto err;
+
+    if (!TEST_ptr(sctx = SSL_CTX_new_ex(NULL, NULL, TLS_server_method()))
+        || !TEST_ptr(cctx = SSL_CTX_new_ex(NULL, NULL, TLS_client_method()))
+        || !TEST_true(SSL_CTX_set_min_proto_version(cctx, TLS1_3_VERSION))
+        || !TEST_true(SSL_CTX_use_certificate(sctx, default_cert))
+        || !TEST_true(SSL_CTX_use_PrivateKey(sctx, default_key))
+        || !TEST_true(SSL_CTX_set1_requested_trust_anchors(cctx, requested,
+            sizeof(requested)))
+        || !TEST_true(SSL_CTX_add1_credential(sctx, cred)))
+        goto err;
+
+    CRYPTO_BUFFER_free(cert_buf);
+    cert_buf = NULL;
+    CRYPTO_BUFFER_free(props);
+    props = NULL;
+    EVP_PKEY_free(key);
+    key = NULL;
+    SSL_CREDENTIAL_free(cred);
+    cred = NULL;
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl, NULL,
+            NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_ptr(peer = SSL_get0_peer_certificate(clientssl))
+        || !TEST_int_eq(X509_cmp(peer, cert), 0)
+        || !TEST_int_eq(SSL_peer_matched_trust_anchor(clientssl), 1))
+        goto err;
+
+    ret = 1;
+err:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    SSL_CREDENTIAL_free(cred);
+    CRYPTO_BUFFER_free(cert_buf);
+    CRYPTO_BUFFER_free(props);
+    X509_free(cert);
+    X509_free(default_cert);
+    EVP_PKEY_free(key);
+    EVP_PKEY_free(default_key);
+    return ret;
+}
+
 static int accept_any_cert(ossl_unused int ok, ossl_unused X509_STORE_CTX *ctx)
 {
     return 1;
@@ -1403,12 +1639,602 @@ err:
     return ret;
 }
 
+/* The SNI functions, called with a host_name and its strlen(). */
+static int map_host(SSL_CTX *ctx, const char *name,
+    const STACK_OF(SSL_CREDENTIAL) *creds)
+{
+    return SSL_CTX_map_sni_to_credentials(ctx, TLSEXT_NAMETYPE_host_name,
+        (const uint8_t *)name, strlen(name), creds);
+}
+
+static int map_host_to_host(SSL_CTX *ctx, const char *name,
+    const char *existing)
+{
+    return SSL_CTX_map_sni_to_sni_credentials(ctx, TLSEXT_NAMETYPE_host_name,
+        (const uint8_t *)name, strlen(name), TLSEXT_NAMETYPE_host_name,
+        (const uint8_t *)existing, strlen(existing));
+}
+
+static int remap_host(SSL_CTX *ctx, const char *name,
+    const STACK_OF(SSL_CREDENTIAL) *creds)
+{
+    return SSL_CTX_remap_sni_to_credentials(ctx, TLSEXT_NAMETYPE_host_name,
+        (const uint8_t *)name, strlen(name), creds);
+}
+
+static int unmap_host(SSL_CTX *ctx, const char *name)
+{
+    return SSL_CTX_unmap_sni(ctx, TLSEXT_NAMETYPE_host_name,
+        (const uint8_t *)name, strlen(name));
+}
+
+static int host_is_mapped(SSL_CTX *ctx, const char *name)
+{
+    return SSL_CTX_sni_is_mapped(ctx, TLSEXT_NAMETYPE_host_name,
+        (const uint8_t *)name, strlen(name));
+}
+
+/* Look up a host_name, returning its list's credential count or -1. */
+static int mapped_count(SSL_CTX *ctx, const char *name)
+{
+    SSL_CREDENTIAL_LIST *list = NULL;
+    int ret = -1;
+
+    if (!TEST_true(ossl_ssl_ctx_sni_credentials(ctx, TLSEXT_NAMETYPE_host_name,
+            (const uint8_t *)name, strlen(name), &list)))
+        return -2;
+    if (list != NULL)
+        ret = sk_SSL_CREDENTIAL_num(list->creds);
+    ossl_ssl_credential_list_free(list);
+    return ret;
+}
+
+static int test_sni_credentials(void)
+{
+    static const uint8_t with_nul[] = "exa\0mple.com";
+    SSL_CTX *ctx = NULL;
+    SSL_CREDENTIAL *cred1 = NULL, *cred2 = NULL;
+    STACK_OF(SSL_CREDENTIAL) *both = NULL, *one = NULL, *none = NULL;
+    SSL_CREDENTIAL_LIST *held = NULL;
+    char longest[254], too_long[255];
+    int ret = 0;
+
+    /* Labels of 63, 63, 63 and 61 bytes: 253 bytes with the dots. */
+    memset(longest, 'a', sizeof(longest) - 1);
+    longest[63] = longest[127] = longest[191] = '.';
+    longest[sizeof(longest) - 1] = '\0';
+    /* One byte longer. */
+    memset(too_long, 'a', sizeof(too_long) - 1);
+    too_long[63] = too_long[127] = too_long[191] = '.';
+    too_long[sizeof(too_long) - 1] = '\0';
+
+    if (!TEST_ptr(ctx = SSL_CTX_new(TLS_server_method()))
+        || !TEST_ptr(cred1 = make_credential())
+        || !TEST_ptr(cred2 = make_credential())
+        || !TEST_ptr(both = sk_SSL_CREDENTIAL_new_null())
+        || !TEST_ptr(one = sk_SSL_CREDENTIAL_new_null())
+        || !TEST_ptr(none = sk_SSL_CREDENTIAL_new_null())
+        || !TEST_true(sk_SSL_CREDENTIAL_push(both, cred1))
+        || !TEST_true(sk_SSL_CREDENTIAL_push(both, cred2))
+        || !TEST_true(sk_SSL_CREDENTIAL_push(one, cred2)))
+        goto err;
+
+    /* NULL arguments, empty lists and other name types are rejected. */
+    if (!TEST_false(map_host(NULL, "example.com", both))
+        || !TEST_false(SSL_CTX_map_sni_to_credentials(ctx,
+            TLSEXT_NAMETYPE_host_name, NULL, 0, both))
+        || !TEST_false(map_host(ctx, "example.com", NULL))
+        || !TEST_false(map_host(ctx, "example.com", none))
+        || !TEST_false(SSL_CTX_map_sni_to_credentials(ctx, 1,
+            (const uint8_t *)"example.com", 11, both)))
+        goto err;
+
+    /* The list is a copy: changing the caller's stack does not affect it. */
+    if (!TEST_true(map_host(ctx, "Example.COM", both)))
+        goto err;
+    sk_SSL_CREDENTIAL_pop(both);
+    if (!TEST_int_eq(mapped_count(ctx, "example.com"), 2))
+        goto err;
+
+    /* Values match case-insensitively, and unmapped values do not match. */
+    if (!TEST_int_eq(mapped_count(ctx, "EXAMPLE.com"), 2)
+        || !TEST_int_eq(mapped_count(ctx, "example.org"), -1)
+        || !TEST_int_eq(mapped_count(ctx, ""), -1))
+        goto err;
+
+    /* A value can be mapped only once. */
+    if (!TEST_false(map_host(ctx, "example.com", one))
+        || !TEST_int_eq(mapped_count(ctx, "example.com"), 2))
+        goto err;
+
+    /* A value can be mapped to another mapped value's credentials. */
+    if (!TEST_true(map_host_to_host(ctx, "www.example.com", "EXAMPLE.com"))
+        || !TEST_int_eq(mapped_count(ctx, "www.example.com"), 2)
+        || !TEST_false(map_host_to_host(ctx, "www.example.com",
+            "example.com"))
+        || !TEST_false(map_host_to_host(ctx, "mail.example.com",
+            "example.net"))
+        || !TEST_int_eq(mapped_count(ctx, "mail.example.com"), -1))
+        goto err;
+
+    /* Invalid values are rejected. */
+    if (!TEST_false(map_host(ctx, "", one))
+        || !TEST_false(map_host(ctx, "a", one))
+        || !TEST_false(map_host(ctx, ".org", one))
+        || !TEST_false(map_host(ctx, "example.org.", one))
+        || !TEST_false(map_host(ctx, "example..org", one))
+        || !TEST_false(map_host(ctx, "-example.org", one))
+        || !TEST_false(map_host(ctx, "exa mple.org", one))
+        || !TEST_false(SSL_CTX_map_sni_to_credentials(ctx,
+            TLSEXT_NAMETYPE_host_name, with_nul, sizeof(with_nul) - 1, one))
+        || !TEST_false(map_host(ctx, too_long, one))
+        || !TEST_true(map_host(ctx, longest, one))
+        || !TEST_int_eq(mapped_count(ctx, longest), 1))
+        goto err;
+
+    /*
+     * Remapping a value changes only that value, and a reference taken
+     * before keeps the old list.
+     */
+    if (!TEST_true(ossl_ssl_ctx_sni_credentials(ctx, TLSEXT_NAMETYPE_host_name,
+            (const uint8_t *)"example.com", 11, &held))
+        || !TEST_ptr(held)
+        || !TEST_false(remap_host(ctx, "example.net", one))
+        || !TEST_false(remap_host(ctx, "example.com", none))
+        || !TEST_true(remap_host(ctx, "example.com", one))
+        || !TEST_int_eq(mapped_count(ctx, "example.com"), 1)
+        || !TEST_int_eq(mapped_count(ctx, "www.example.com"), 2)
+        || !TEST_int_eq(sk_SSL_CREDENTIAL_num(held->creds), 2)
+        || !TEST_ptr_eq(sk_SSL_CREDENTIAL_value(held->creds, 0), cred1))
+        goto err;
+
+    /* Unmapping removes one value, which can then be mapped again. */
+    if (!TEST_true(unmap_host(ctx, "EXAMPLE.COM"))
+        || !TEST_int_eq(mapped_count(ctx, "example.com"), -1)
+        || !TEST_int_eq(mapped_count(ctx, "www.example.com"), 2)
+        || !TEST_false(unmap_host(ctx, "example.com"))
+        || !TEST_true(map_host(ctx, "example.com", one))
+        || !TEST_int_eq(mapped_count(ctx, "example.com"), 1))
+        goto err;
+
+    /* A wildcard is a whole leftmost label over at least two labels. */
+    if (!TEST_false(map_host(ctx, "*.com", one))
+        || !TEST_false(map_host(ctx, "*example.org", one))
+        || !TEST_false(map_host(ctx, "w*.example.org", one))
+        || !TEST_false(map_host(ctx, "*.*.example.org", one))
+        || !TEST_false(map_host(ctx, "www.*.example.org", one))
+        || !TEST_false(map_host(ctx, "*..example.org", one)))
+        goto err;
+
+    /*
+     * A wildcard matches one label in its place, and an exact mapping wins
+     * over it.  A received name containing '*' is not a wildcard.
+     */
+    if (!TEST_int_eq(mapped_count(ctx, "a.example.org"), -1)
+        || !TEST_true(sk_SSL_CREDENTIAL_push(both, cred2))
+        || !TEST_true(map_host(ctx, "*.Example.ORG", both))
+        || !TEST_true(map_host(ctx, "exact.example.org", one))
+        || !TEST_int_eq(mapped_count(ctx, "a.example.org"), 2)
+        || !TEST_int_eq(mapped_count(ctx, "A.EXAMPLE.ORG"), 2)
+        || !TEST_int_eq(mapped_count(ctx, "exact.example.org"), 1)
+        || !TEST_int_eq(mapped_count(ctx, "example.org"), -1)
+        || !TEST_int_eq(mapped_count(ctx, "a.b.example.org"), -1)
+        || !TEST_int_eq(mapped_count(ctx, "*.example.org"), -1)
+        || !TEST_true(map_host_to_host(ctx, "*.example.net", "*.example.org"))
+        || !TEST_int_eq(mapped_count(ctx, "a.example.net"), 2))
+        goto err;
+
+    /* Unmapping the wildcards stops them matching. */
+    if (!TEST_true(unmap_host(ctx, "*.example.org"))
+        || !TEST_int_eq(mapped_count(ctx, "a.example.org"), -1)
+        || !TEST_int_eq(mapped_count(ctx, "a.example.net"), 2)
+        || !TEST_true(unmap_host(ctx, "*.example.net"))
+        || !TEST_size_t_eq(ctx->sni_label_wildcard_count, 0)
+        || !TEST_int_eq(mapped_count(ctx, "a.example.net"), -1))
+        goto err;
+
+    /*
+     * A subtree is a leading dot over at least two labels, and matches the
+     * name after its dot and every name below it.  An exact mapping wins.
+     */
+    if (!TEST_false(map_host(ctx, ".com", one))
+        || !TEST_false(map_host(ctx, "..example.org", one))
+        || !TEST_false(map_host(ctx, ".*.example.org", one))
+        || !TEST_true(map_host(ctx, ".example.org", both))
+        || !TEST_int_eq(mapped_count(ctx, "example.org"), 2)
+        || !TEST_int_eq(mapped_count(ctx, "a.example.org"), 2)
+        || !TEST_int_eq(mapped_count(ctx, "a.b.example.org"), 2)
+        || !TEST_int_eq(mapped_count(ctx, "exact.example.org"), 1)
+        || !TEST_int_eq(mapped_count(ctx, "example.net"), -1)
+        || !TEST_int_eq(mapped_count(ctx, ".example.org"), -1))
+        goto err;
+
+    /*
+     * For the same name a "*." wildcard wins over a subtree, and a wildcard
+     * over a longer name wins over one over a shorter name.
+     */
+    if (!TEST_true(map_host(ctx, "*.example.org", one))
+        || !TEST_int_eq(mapped_count(ctx, "a.example.org"), 1)
+        || !TEST_int_eq(mapped_count(ctx, "example.org"), 2)
+        || !TEST_int_eq(mapped_count(ctx, "a.b.example.org"), 2)
+        || !TEST_true(map_host(ctx, ".b.example.org", one))
+        || !TEST_int_eq(mapped_count(ctx, "a.b.example.org"), 1)
+        || !TEST_int_eq(mapped_count(ctx, "c.a.b.example.org"), 1)
+        || !TEST_int_eq(mapped_count(ctx, "c.example.org"), 1))
+        goto err;
+
+    /*
+     * With SSL_OP_SNI_SUFFIX_EXCLUDES_NAME a subtree does not match the name
+     * after its dot, which a subtree over a shorter name can still match.
+     */
+    if (!TEST_true(map_host(ctx, ".d.e.example.org", one))
+        || !TEST_int_eq(mapped_count(ctx, "d.e.example.org"), 1))
+        goto err;
+    SSL_CTX_set_options(ctx, SSL_OP_SNI_SUFFIX_EXCLUDES_NAME);
+    if (!TEST_int_eq(mapped_count(ctx, "example.org"), -1)
+        || !TEST_int_eq(mapped_count(ctx, "d.e.example.org"), 2)
+        || !TEST_int_eq(mapped_count(ctx, "c.d.e.example.org"), 1)
+        || !TEST_int_eq(mapped_count(ctx, "a.example.org"), 1)
+        || !TEST_int_eq(mapped_count(ctx, "exact.example.org"), 1)
+        || !TEST_int_eq(host_is_mapped(ctx, ".example.org"), 1))
+        goto err;
+    SSL_CTX_clear_options(ctx, SSL_OP_SNI_SUFFIX_EXCLUDES_NAME);
+    if (!TEST_int_eq(mapped_count(ctx, "example.org"), 2)
+        || !TEST_int_eq(mapped_count(ctx, "d.e.example.org"), 1)
+        || !TEST_true(unmap_host(ctx, ".d.e.example.org")))
+        goto err;
+
+    /* Only a value's own mapping counts, not a wildcard that matches it. */
+    if (!TEST_int_eq(host_is_mapped(ctx, "exact.EXAMPLE.org"), 1)
+        || !TEST_int_eq(host_is_mapped(ctx, "*.example.org"), 1)
+        || !TEST_int_eq(host_is_mapped(ctx, ".Example.org"), 1)
+        || !TEST_int_eq(host_is_mapped(ctx, ".b.example.org"), 1)
+        || !TEST_int_eq(host_is_mapped(ctx, "example.org"), 0)
+        || !TEST_int_eq(host_is_mapped(ctx, "a.example.org"), 0)
+        || !TEST_int_eq(host_is_mapped(ctx, "a.b.example.org"), 0)
+        || !TEST_int_eq(host_is_mapped(ctx, ".a.example.org"), 0)
+        || !TEST_int_eq(host_is_mapped(ctx, "*.b.example.org"), 0)
+        || !TEST_int_eq(host_is_mapped(ctx, "example..org"), 0)
+        || !TEST_int_eq(host_is_mapped(NULL, "example.org"), 0)
+        || !TEST_int_eq(SSL_CTX_sni_is_mapped(ctx, TLSEXT_NAMETYPE_host_name,
+                            NULL, 0),
+            0))
+        goto err;
+
+    /* Unmapping the wildcards stops them matching. */
+    if (!TEST_true(unmap_host(ctx, ".example.org"))
+        || !TEST_int_eq(host_is_mapped(ctx, ".example.org"), 0)
+        || !TEST_true(unmap_host(ctx, ".b.example.org"))
+        || !TEST_true(unmap_host(ctx, "*.example.org"))
+        || !TEST_size_t_eq(ctx->sni_label_wildcard_count, 0)
+        || !TEST_size_t_eq(ctx->sni_subtree_wildcard_count, 0)
+        || !TEST_int_eq(mapped_count(ctx, "example.org"), -1)
+        || !TEST_int_eq(mapped_count(ctx, "a.b.example.org"), -1))
+        goto err;
+
+    ret = 1;
+err:
+    ossl_ssl_credential_list_free(held);
+    sk_SSL_CREDENTIAL_free(both);
+    sk_SSL_CREDENTIAL_free(one);
+    sk_SSL_CREDENTIAL_free(none);
+    SSL_CREDENTIAL_free(cred1);
+    SSL_CREDENTIAL_free(cred2);
+    SSL_CTX_free(ctx);
+    return ret;
+}
+
+/*
+ * Hand-shake a client that sends the SNI value example.com and requests
+ * |requested| (a wire-format list, or NULL for no request), with a server
+ * that has a default certificate and maps example.com to |creds|.  *ok is
+ * whether the handshake succeeded; on success, *used_slots is whether the
+ * server sent its default certificate, and *matched whether it marked the
+ * certificate it sent as chosen for a requested trust anchor.
+ */
+static int mapped_list_handshake(SSL_CREDENTIAL **creds, size_t ncreds,
+    const uint8_t *requested, size_t requested_len, int *ok,
+    int *used_slots, int *matched)
+{
+    static const unsigned int ext_context
+        = SSL_EXT_CLIENT_HELLO | SSL_EXT_TLS1_3_CERTIFICATE;
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    STACK_OF(SSL_CREDENTIAL) *stack = NULL;
+    X509 *x = NULL;
+    EVP_PKEY *key = NULL;
+    size_t i;
+    int ret = 0;
+
+    cert_ext_add_count = 0;
+    if (!TEST_true(make_cert_and_key(&x, &key))
+        || !TEST_ptr(stack = sk_SSL_CREDENTIAL_new_null()))
+        goto err;
+    for (i = 0; i < ncreds; i++)
+        if (!TEST_true(sk_SSL_CREDENTIAL_push(stack, creds[i])))
+            goto err;
+
+    if (!TEST_ptr(sctx = SSL_CTX_new_ex(NULL, NULL, TLS_server_method()))
+        || !TEST_ptr(cctx = SSL_CTX_new_ex(NULL, NULL, TLS_client_method()))
+        || !TEST_true(SSL_CTX_set_min_proto_version(sctx, TLS1_3_VERSION))
+        || !TEST_true(SSL_CTX_set_min_proto_version(cctx, TLS1_3_VERSION))
+        || !TEST_true(SSL_CTX_use_certificate(sctx, x))
+        || !TEST_true(SSL_CTX_use_PrivateKey(sctx, key))
+        || !TEST_true(SSL_CTX_add_custom_ext(sctx, TEST_CERT_EXT_TYPE,
+            ext_context, cert_ext_add_cb, NULL, NULL, cert_ext_parse_cb, NULL))
+        || !TEST_true(SSL_CTX_add_custom_ext(cctx, TEST_CERT_EXT_TYPE,
+            ext_context, cert_ext_add_cb, NULL, NULL, cert_ext_parse_cb,
+            NULL))
+        || !TEST_true(SSL_CTX_map_sni_to_credentials(sctx,
+            TLSEXT_NAMETYPE_host_name, (const uint8_t *)"example.com", 11,
+            stack)))
+        goto err;
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl, NULL,
+            NULL))
+        || !TEST_true(SSL_set_tlsext_host_name(clientssl, "example.com")))
+        goto err;
+    if (requested != NULL
+        && !TEST_true(SSL_set1_requested_trust_anchors(clientssl, requested,
+            requested_len)))
+        goto err;
+    *ok = create_ssl_connection(serverssl, clientssl, SSL_ERROR_NONE);
+    if (*ok) {
+        *used_slots = cert_ext_add_count != 0;
+        *matched = SSL_peer_matched_trust_anchor(clientssl);
+    } else {
+        ERR_clear_error();
+    }
+    ret = 1;
+err:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    sk_SSL_CREDENTIAL_free(stack);
+    X509_free(x);
+    EVP_PKEY_free(key);
+    return ret;
+}
+
+/*
+ * A mapped SNI list is chosen from alone, in list order: the first credential
+ * that matches the request or does not require a match, and never the
+ * default certificate.
+ */
+static int test_mapped_list_selected(int idx)
+{
+    static const uint8_t request_id[] = { 0x04, 0x81, 0xfd, 0x59, 0x01 };
+    static const uint8_t request_other[] = { 0x04, 0x81, 0xfd, 0x59, 0x03 };
+    SSL_CREDENTIAL *creds[2] = { NULL, NULL }, *tmp;
+    X509 *x = NULL;
+    EVP_PKEY *key = NULL;
+    const uint8_t *requested = NULL;
+    size_t requested_len = 0, ncreds = 2;
+    int ok = 0, used_slots = -1, matched = -1, ret = 0;
+
+#if defined(OPENSSL_NO_EC) || defined(OPENSSL_NO_TLS1_3)
+    return TEST_skip("EC or TLS 1.3 is disabled");
+#endif /* defined(OPENSSL_NO_EC) || defined(OPENSSL_NO_TLS1_3) */
+
+    /*
+     * creds[0] serves trust anchor 32473.1 and requires a match; creds[1]
+     * has no trust anchor and does not.
+     */
+    if (!TEST_true(make_cert_and_key(&x, &key))
+        || !TEST_ptr(creds[0] = make_served_credential(x, key, tai_id,
+                         sizeof(tai_id)))
+        || !TEST_ptr(creds[1] = make_served_credential(x, key, NULL, 0)))
+        goto err;
+    SSL_CREDENTIAL_set_must_match_issuer(creds[0], 1);
+
+    switch (idx) {
+    case 0: /* No request: the fallback. */
+        break;
+    case 1: /* A request it has: the matching credential. */
+        requested = request_id;
+        requested_len = sizeof(request_id);
+        break;
+    case 2: /* A request it does not have: the fallback. */
+        requested = request_other;
+        requested_len = sizeof(request_other);
+        break;
+    case 3: /* A match after the fallback: the fallback, first in order. */
+        tmp = creds[0];
+        creds[0] = creds[1];
+        creds[1] = tmp;
+        requested = request_id;
+        requested_len = sizeof(request_id);
+        break;
+    default: /* No fallback and no request: failure, not the default. */
+        ncreds = 1;
+        break;
+    }
+
+    if (!TEST_true(mapped_list_handshake(creds, ncreds, requested,
+            requested_len, &ok, &used_slots, &matched)))
+        goto err;
+    if (idx == 4) {
+        if (!TEST_false(ok))
+            goto err;
+    } else if (!TEST_true(ok)
+        || !TEST_false(used_slots)
+        || !TEST_int_eq(matched, idx == 1)) {
+        goto err;
+    }
+
+    ret = 1;
+err:
+    SSL_CREDENTIAL_free(creds[0]);
+    SSL_CREDENTIAL_free(creds[1]);
+    X509_free(x);
+    EVP_PKEY_free(key);
+    return ret;
+}
+
+/*
+ * Hand-shake a client that sends the SNI value |sent| (NULL for none) and
+ * requests no trust anchors, with a server that has a default certificate
+ * and maps |mapped1| and, unless it is NULL, |mapped2| each to a list holding
+ * one credential.  *ok is whether the handshake succeeded; on success,
+ * *used_slots is whether the server sent its default certificate.
+ */
+static int sni_lookup_handshake(const char *sent, const char *mapped1,
+    SSL_CREDENTIAL *cred1, const char *mapped2, SSL_CREDENTIAL *cred2,
+    int *ok, int *used_slots)
+{
+    static const unsigned int ext_context
+        = SSL_EXT_CLIENT_HELLO | SSL_EXT_TLS1_3_CERTIFICATE;
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    STACK_OF(SSL_CREDENTIAL) *stack1 = NULL, *stack2 = NULL;
+    X509 *x = NULL;
+    EVP_PKEY *key = NULL;
+    int ret = 0;
+
+    cert_ext_add_count = 0;
+    if (!TEST_true(make_cert_and_key(&x, &key))
+        || !TEST_ptr(stack1 = sk_SSL_CREDENTIAL_new_null())
+        || !TEST_ptr(stack2 = sk_SSL_CREDENTIAL_new_null())
+        || !TEST_true(sk_SSL_CREDENTIAL_push(stack1, cred1))
+        || (mapped2 != NULL
+            && !TEST_true(sk_SSL_CREDENTIAL_push(stack2, cred2))))
+        goto err;
+
+    if (!TEST_ptr(sctx = SSL_CTX_new_ex(NULL, NULL, TLS_server_method()))
+        || !TEST_ptr(cctx = SSL_CTX_new_ex(NULL, NULL, TLS_client_method()))
+        || !TEST_true(SSL_CTX_set_min_proto_version(sctx, TLS1_3_VERSION))
+        || !TEST_true(SSL_CTX_set_min_proto_version(cctx, TLS1_3_VERSION))
+        || !TEST_true(SSL_CTX_use_certificate(sctx, x))
+        || !TEST_true(SSL_CTX_use_PrivateKey(sctx, key))
+        || !TEST_true(SSL_CTX_add_custom_ext(sctx, TEST_CERT_EXT_TYPE,
+            ext_context, cert_ext_add_cb, NULL, NULL, cert_ext_parse_cb, NULL))
+        || !TEST_true(SSL_CTX_add_custom_ext(cctx, TEST_CERT_EXT_TYPE,
+            ext_context, cert_ext_add_cb, NULL, NULL, cert_ext_parse_cb,
+            NULL))
+        || !TEST_true(SSL_CTX_map_sni_to_credentials(sctx,
+            TLSEXT_NAMETYPE_host_name, (const uint8_t *)mapped1,
+            strlen(mapped1), stack1))
+        || (mapped2 != NULL
+            && !TEST_true(SSL_CTX_map_sni_to_credentials(sctx,
+                TLSEXT_NAMETYPE_host_name, (const uint8_t *)mapped2,
+                strlen(mapped2), stack2))))
+        goto err;
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl, NULL,
+            NULL))
+        || (sent != NULL
+            && !TEST_true(SSL_set_tlsext_host_name(clientssl, sent))))
+        goto err;
+    *ok = create_ssl_connection(serverssl, clientssl, SSL_ERROR_NONE);
+    if (*ok)
+        *used_slots = cert_ext_add_count != 0;
+    else
+        ERR_clear_error();
+    ret = 1;
+err:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    sk_SSL_CREDENTIAL_free(stack1);
+    sk_SSL_CREDENTIAL_free(stack2);
+    X509_free(x);
+    EVP_PKEY_free(key);
+    return ret;
+}
+
+/*
+ * The SNI value a client sends selects the list it is mapped to, exactly or
+ * through a wildcard, with an exact mapping taking precedence.  A client
+ * sending no SNI value, or one that is not mapped, gets the default
+ * certificate.
+ */
+static const struct {
+    const char *sent;
+    const char *mapped1;
+    int strict1;
+    const char *mapped2;
+    int ok;
+    int used_slots;
+} sni_lookup_tests[] = {
+    /* An exact mapping, matched case-insensitively. */
+    { "EXAMPLE.com", "example.com", 0, NULL, 1, 0 },
+    /* A wildcard over one label. */
+    { "www.example.com", "*.example.com", 0, NULL, 1, 0 },
+    /* A wildcard does not match the name it is over, or two labels. */
+    { "example.com", "*.example.com", 0, NULL, 1, 1 },
+    { "a.b.example.com", "*.example.com", 0, NULL, 1, 1 },
+    /* No SNI value. */
+    { NULL, "example.com", 0, NULL, 1, 1 },
+    /*
+     * A wildcard list that cannot serve the client fails the handshake,
+     * but an exact mapping that can takes precedence over it.
+     */
+    { "www.example.com", "*.example.com", 1, NULL, 0, 0 },
+    { "www.example.com", "*.example.com", 1, "www.example.com", 1, 0 },
+    /* A subtree covers the name after its dot and any depth below it. */
+    { "example.com", ".example.com", 0, NULL, 1, 0 },
+    { "a.b.example.com", ".example.com", 0, NULL, 1, 0 },
+    { "example.net", ".example.com", 0, NULL, 1, 1 },
+    /*
+     * For the same name a "*." wildcard takes precedence over a subtree,
+     * and a subtree over a longer name over one over a shorter name.
+     */
+    { "www.example.com", ".example.com", 1, "*.example.com", 1, 0 },
+    { "a.b.example.com", ".example.com", 1, ".b.example.com", 1, 0 },
+};
+
+static int test_sni_lookup(int idx)
+{
+    SSL_CREDENTIAL *fallback = NULL, *strict = NULL;
+    X509 *x = NULL;
+    EVP_PKEY *key = NULL;
+    int ok = 0, used_slots = -1, ret = 0;
+
+#if defined(OPENSSL_NO_EC) || defined(OPENSSL_NO_TLS1_3)
+    return TEST_skip("EC or TLS 1.3 is disabled");
+#endif /* defined(OPENSSL_NO_EC) || defined(OPENSSL_NO_TLS1_3) */
+
+    /*
+     * fallback has no trust anchor and does not require a match; strict
+     * serves trust anchor 32473.1 and requires a match, so it cannot serve a
+     * client that requests no trust anchors.
+     */
+    if (!TEST_true(make_cert_and_key(&x, &key))
+        || !TEST_ptr(fallback = make_served_credential(x, key, NULL, 0))
+        || !TEST_ptr(strict = make_served_credential(x, key, tai_id,
+                         sizeof(tai_id))))
+        goto err;
+    SSL_CREDENTIAL_set_must_match_issuer(strict, 1);
+
+    if (!TEST_true(sni_lookup_handshake(sni_lookup_tests[idx].sent,
+            sni_lookup_tests[idx].mapped1,
+            sni_lookup_tests[idx].strict1 ? strict : fallback,
+            sni_lookup_tests[idx].mapped2, fallback, &ok, &used_slots))
+        || !TEST_int_eq(ok, sni_lookup_tests[idx].ok)
+        || (ok && !TEST_int_eq(used_slots, sni_lookup_tests[idx].used_slots)))
+        goto err;
+
+    ret = 1;
+err:
+    SSL_CREDENTIAL_free(fallback);
+    SSL_CREDENTIAL_free(strict);
+    X509_free(x);
+    EVP_PKEY_free(key);
+    return ret;
+}
+
 int setup_tests(void)
 {
     ADD_TEST(test_credential_object);
     ADD_TEST(test_ctx_credentials);
     ADD_TEST(test_ssl_credentials);
     ADD_ALL_TESTS(test_certificate_properties, OSSL_NELEM(cpl_tests));
+    ADD_ALL_TESTS(test_new_x509, 2);
+    ADD_TEST(test_new_x509_key_usage);
+    ADD_TEST(test_new_x509_handshake);
+    ADD_TEST(test_set1_certificate_properties);
     ADD_TEST(test_parse_bundled_key);
     ADD_TEST(test_parse_separate_key);
     ADD_TEST(test_parse_no_trust_anchor);
@@ -1425,5 +2251,8 @@ int setup_tests(void)
     ADD_TEST(test_matched_trust_anchor);
     ADD_TEST(test_requested_trust_anchors_from_server);
     ADD_ALL_TESTS(test_client_credential_selected, 2);
+    ADD_TEST(test_sni_credentials);
+    ADD_ALL_TESTS(test_mapped_list_selected, 5);
+    ADD_ALL_TESTS(test_sni_lookup, OSSL_NELEM(sni_lookup_tests));
     return 1;
 }
